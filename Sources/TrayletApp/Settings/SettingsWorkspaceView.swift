@@ -78,6 +78,14 @@ import SwiftUI
         .onDisappear { shortcuts.cancel() }
     }
 
+    static let repositoryURL = URL(string: "https://github.com/isharechat/traylet")!
+
+    static func appSummary(english: Bool) -> String {
+        english
+            ? "Lightweight native macOS menu bar utility for screenshot annotation, text and screenshot translation, OCR, and local clipboard history."
+            : "轻量原生 macOS 菜单栏工具，集成截图与标注、输入/截图翻译、OCR 识别与本机剪贴板历史。"
+    }
+
     private var toolbar: some View {
         Mac27ToolbarBar {
             Text(navigation.current.title(english: english))
@@ -94,16 +102,6 @@ import SwiftUI
                         .buttonStyle(.plain)
                         .font(.callout.weight(.medium))
                 }
-            } else if navigation.current == .about {
-                let busy = if case .checking = updater.state { true } else if case .downloading = updater.state { true } else { false }
-                Mac27GlassCapsule(spacing: 4, horizontalPadding: 10) {
-                    Button(text("检查更新", "Check for Updates")) {
-                        Task { await updater.checkForUpdates(manual: true) }
-                    }
-                    .buttonStyle(.plain)
-                    .font(.callout.weight(.medium))
-                    .disabled(busy)
-                }
             }
         }
     }
@@ -111,21 +109,8 @@ import SwiftUI
     /// macOS 27 full-height translucent sidebar with monochrome accent icons and neutral pill selection.
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Spacer(minLength: 0)
-                Mac27GlassCircleButton(
-                    symbol: "info.circle",
-                    label: "关于",
-                    active: navigation.current == .about
-                ) {
-                    withAnimation(Design.Animation.snappy) {
-                        navigation.navigate(to: .about)
-                    }
-                }
-            }
-            .padding(.leading, Design.Layout.trafficLightsClearance)
-            .padding(.trailing, 10)
-            .frame(height: Design.Layout.toolbarHeight)
+            Color.clear
+                .frame(height: 36)
 
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 14) {
@@ -249,13 +234,30 @@ import SwiftUI
     private var about: some View {
         Form {
             Section {
-                HStack(spacing: 14) {
-                    BrandIcon(size: 52)
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Traylet").font(.headline)
-                        StatusPill(text: version, tint: .accentColor)
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 14) {
+                        BrandIcon(size: 52)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Traylet").font(.headline)
+                            StatusPill(text: version, tint: .accentColor)
+                        }
                     }
-                }.padding(.vertical, 4)
+                    Text(Self.appSummary(english: english))
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, 4)
+                LabeledContent(text("开源项目", "Open Source")) {
+                    Link(destination: Self.repositoryURL) {
+                        HStack(spacing: 4) {
+                            Text("github.com/isharechat/traylet")
+                            Image(systemName: "arrow.up.right.square")
+                                .font(.caption)
+                        }
+                    }
+                    .help(Self.repositoryURL.absoluteString)
+                }
             }
             Section {
                 Toggle(text("自动检查更新", "Check for updates automatically"),

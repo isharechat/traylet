@@ -36,6 +36,7 @@ import UniformTypeIdentifiers
     private var closeObservation: NSObjectProtocol?
     private var mainMoveObservation: NSObjectProtocol?
     private var mainResizeObservation: NSObjectProtocol?
+    private var mainEndLiveResizeObservation: NSObjectProtocol?
     private var appResignObservation: NSObjectProtocol?
     private var detailPanel: NSPanel?
     private var detailBacking: GlassWindowBacking?
@@ -265,13 +266,30 @@ import UniformTypeIdentifiers
                     self.dismiss()
                 }
             }
-            mainMoveObservation = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main) { [weak self] _ in
+            mainMoveObservation = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: window, queue: .main) { [weak self, weak window] _ in
                 MainActor.assumeIsolated {
-                    guard let self, !self.syncingPanelSize else { return }
+                    guard let self, let window, !self.syncingPanelSize else { return }
+                    if self.detailPanel?.parent === window,
+                       self.detailPanel?.isVisible == true,
+                       let screen = window.screen ?? NSScreen.main,
+                       let detailFrame = self.detailPanel?.frame {
+                        let visible = screen.visibleFrame
+                        let inBounds = detailFrame.minX >= visible.minX
+                            && detailFrame.maxX <= visible.maxX
+                            && detailFrame.minY >= visible.minY
+                            && detailFrame.maxY <= visible.maxY
+                        if inBounds { return }
+                    }
                     self.positionDetailPanel()
                 }
             }
-            mainResizeObservation = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
+            mainResizeObservation = NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self, weak window] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window, !self.syncingPanelSize, !window.inLiveResize else { return }
+                    self.positionDetailPanel()
+                }
+            }
+            mainEndLiveResizeObservation = NotificationCenter.default.addObserver(forName: NSWindow.didEndLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     guard let self, !self.syncingPanelSize else { return }
                     self.positionDetailPanel()
@@ -372,10 +390,12 @@ import UniformTypeIdentifiers
         }
         ensureDetailPanel()
         syncingPanelSize = true
-        // Re-render synchronously for the current selection before the popup appears, so it can never show an empty or stale frame.
-        detailHosting?.rootView = AnyView(ClipboardDetailView(feature: self).id(entry.id))
-        renderedDetailID = entry.id
-        detailHosting?.layoutSubtreeIfNeeded()
+        if renderedDetailID != entry.id {
+            // Re-render synchronously for the current selection before the popup appears, so it can never show an empty or stale frame.
+            detailHosting?.rootView = AnyView(ClipboardDetailView(feature: self).id(entry.id))
+            renderedDetailID = entry.id
+            detailHosting?.layoutSubtreeIfNeeded()
+        }
         syncingPanelSize = false
         positionDetailPanel()
         if let panel, let detailPanel, detailPanel.parent !== panel {
@@ -458,7 +478,7 @@ import UniformTypeIdentifiers
         let scale = backingScale.isFinite && backingScale >= 1.0 ? backingScale : 2.0
         let naturalWidth = pixelSize.width / scale
         let naturalHeight = pixelSize.height / scale
-        let chromeHeight: CGFloat = 82
+        let chromeHeight: CGFloat = 78
         let chromePadding: CGFloat = 24
         let maxWindowWidth = max(360, floor(screenVisibleFrame.width * 0.88))
         let maxWindowHeight = max(260, floor(screenVisibleFrame.height * 0.86))
@@ -512,7 +532,7 @@ import UniformTypeIdentifiers
         guard detailPanel.frame != targetFrame else { return }
         syncingPanelSize = true
         defer { syncingPanelSize = false }
-        detailPanel.setFrame(targetFrame, display: detailPanel.isVisible)
+        detailPanel.setFrame(targetFrame, display: false)
     }
     private func syncListPanelSizeToDetail() {
         guard let panel, let detailPanel, !shuttingDown else { return }
@@ -628,15 +648,17 @@ extension ClipboardKindFilter {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 if imageEditing.isPreparing {
-                    ProgressView().controlSize(.small).accessibilityLabel(L("正在准备图片…"))
-                    Button(L("取消")) { imageEditing.cancel() }.controlSize(.small)
+                    ProgressView().controlSize(.mini).accessibilityLabel(L("正在准备图片…"))
+                    Button(L("取消")) { imageEditing.cancel() }.controlSize(.mini)
                 }
                 Spacer(minLength: 4)
-                Mac27GlassCapsule(spacing: 2, horizontalPadding: 4) {
+                Mac27GlassCapsule(spacing: 1, horizontalPadding: 3, height: 24) {
                     WorkspaceIconButton(
                         symbol: controller.favoritesOnly ? "star.fill" : "star",
                         label: "仅收藏",
-                        tint: controller.favoritesOnly ? Color.orange : Color.primary
+                        tint: controller.favoritesOnly ? Color.orange : Color.primary,
+                        size: 20,
+                        iconSize: 11.5
                     ) {
                         controller.favoritesOnly.toggle()
                     }
@@ -644,6 +666,8 @@ extension ClipboardKindFilter {
                         symbol: controller.ignoringNextCopy ? "eye.slash.fill" : "eye",
                         label: controller.ignoringNextCopy ? "取消忽略下一次复制" : "忽略下一次复制",
                         tint: controller.ignoringNextCopy ? Color.orange : Color.primary,
+                        size: 20,
+                        iconSize: 11.5,
                         disabled: !controller.enabled
                     ) {
                         controller.setIgnoringNextCopy(!controller.ignoringNextCopy)
@@ -678,17 +702,18 @@ extension ClipboardKindFilter {
                         Button(L("删除所有收藏…"), role: .destructive) { confirmDeleteFavorites = true }.disabled(!controller.hasFavorites)
                     } label: {
                         Image(systemName: "ellipsis")
-                            .font(.system(size: 13))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.primary)
-                            .frame(width: Design.iconButton, height: Design.iconButton)
+                            .frame(width: 20, height: 20)
                             .contentShape(Circle())
                     }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L("更多")).accessibilityLabel(L("更多"))
                 }
             }
             .padding(.leading, Design.Layout.trafficLightsClearance)
-            .padding(.trailing, 10)
-            .frame(height: Design.Layout.toolbarHeight)
+            .padding(.trailing, 9)
+            .padding(.top, 4)
+            .padding(.bottom, 6)
 
             VStack(spacing: 8) {
                 Mac27GlassCapsule(spacing: 6, horizontalPadding: 12) {
@@ -998,16 +1023,21 @@ extension ClipboardKindFilter {
 @MainActor struct ClipboardDetailView: View {
     @ObservedObject private var feature: ClipboardFeature
     @ObservedObject private var controller: ClipboardController
+    @ObservedObject private var appearance = AppearanceState.shared
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
     init(feature: ClipboardFeature) { self.feature = feature; controller = feature.controller }
+    private var usesGlass: Bool { appearance.glassActive && !reduceTransparency && contrast != .increased }
     var body: some View {
         Group {
             if let entry = controller.selectedEntry {
                 let display = controller.display(entry)
                 VStack(spacing: 0) {
-                    sourceToolbar(entry: entry, display: display)
+                    metadataHeader(entry: entry, display: display)
                     content(entry: entry, display: display)
                     Divider()
-                    detailFooter(entry: entry, display: display)
+                    actionFooter(entry: entry, display: display)
                 }
                 .id(entry.id)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1057,27 +1087,81 @@ extension ClipboardKindFilter {
         }
     }
 
-    private func sourceToolbar(entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
+    private func metadataHeader(entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
         let tint: Color = display.kind == .image ? .purple : (display.kind == .link ? .teal : .accentColor)
-        let imageIndices = ClipboardImageEditing.imageIndices(in: entry)
-        return Mac27ToolbarBar(leadingPadding: 14) {
+        let sizeText = ByteCountFormatter.string(fromByteCount: Int64(entry.byteCount), countStyle: .file)
+        return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
+                Image(systemName: display.kind.symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 22, height: 22)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
+                    .accessibilityHidden(true)
                 Text(entry.application)
-                    .font(.system(size: 13, weight: .bold))
+                    .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .help(entry.application)
+                Spacer(minLength: 8)
                 StatusPill(text: display.kind.title, tint: tint)
-                Text(entry.capturedAt.formatted(date: .abbreviated, time: .shortened))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .fixedSize()
             }
-            Spacer(minLength: 8)
-            Mac27GlassCapsule(spacing: 2, horizontalPadding: 4) {
+            HStack(spacing: 5) {
+                Text(entry.capturedAt.formatted(date: .abbreviated, time: .shortened))
+                Text("·")
+                Text(sizeText)
+                if let data = entry.imageData, let pixelSize = ClipboardEntry.imagePixelSize(for: data) {
+                    Text("·")
+                    Text("\(Int(pixelSize.width)) × \(Int(pixelSize.height)) px")
+                } else if !display.text.isEmpty {
+                    let lineCount = max(1, display.text.split(separator: "\n", omittingEmptySubsequences: false).count)
+                    Text("·")
+                    Text(String(format: L("%d 字符"), display.text.count))
+                    Text("·")
+                    Text(String(format: L("%d 行"), lineCount))
+                }
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if usesGlass {
+                Rectangle().fill(.bar)
+            } else {
+                Rectangle().fill(Design.SolidSurface.toolbar(for: colorScheme))
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    @ViewBuilder private func content(entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 12) {
+                if entry.imageData != nil { ClipboardPreviewImage(entry: entry) { feature.openImagePreview(entry.id) } }
+                if !display.text.isEmpty { ClipboardPreviewText(entryID: entry.id, text: display.text, singleLine: display.singleLine) }
+            }
+            .padding(16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func actionFooter(entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
+        let imageIndices = ClipboardImageEditing.imageIndices(in: entry)
+        return HStack(spacing: 8) {
+            Mac27GlassCapsule(spacing: 2, horizontalPadding: 4, height: 30) {
                 WorkspaceIconButton(
                     symbol: entry.favorite ? "star.fill" : "star",
                     label: entry.favorite ? "取消收藏" : "收藏",
-                    tint: entry.favorite ? .orange : nil
+                    tint: entry.favorite ? .orange : nil,
+                    size: 24,
+                    iconSize: 12
                 ) {
                     feature.runMutation { await controller.toggleFavorite(entry.id) }
                 }
@@ -1085,7 +1169,9 @@ extension ClipboardKindFilter {
                     WorkspaceIconButton(
                         symbol: "character.bubble",
                         label: "翻译",
-                        help: "翻译"
+                        help: "翻译",
+                        size: 24,
+                        iconSize: 12
                     ) {
                         feature.translateText(entry.id)
                     }
@@ -1094,7 +1180,9 @@ extension ClipboardKindFilter {
                     WorkspaceIconButton(
                         symbol: "safari",
                         label: "在默认浏览器中打开",
-                        help: "在默认浏览器中打开"
+                        help: "在默认浏览器中打开",
+                        size: 24,
+                        iconSize: 12
                     ) {
                         feature.openLink(entry.id)
                     }
@@ -1104,7 +1192,9 @@ extension ClipboardKindFilter {
                         WorkspaceIconButton(
                             symbol: "eye",
                             label: "预览",
-                            help: "预览图片"
+                            help: "预览图片",
+                            size: 24,
+                            iconSize: 12
                         ) {
                             feature.openImagePreview(entry.id)
                         }
@@ -1134,22 +1224,14 @@ extension ClipboardKindFilter {
                         feature.editImage(entry.id, itemIndex: index)
                     }
                 }
-                CopyIconButton(label: "复制") {
-                    controller.copy(entry.id)
-                }
+            }
+            Spacer(minLength: 8)
+            ClipboardDetailCopyButton {
+                controller.copy(entry.id)
             }
         }
-    }
-
-    @ViewBuilder private func content(entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
-        ScrollView(.vertical) {
-            VStack(alignment: .leading, spacing: 12) {
-                if entry.imageData != nil { ClipboardPreviewImage(entry: entry) { feature.openImagePreview(entry.id) } }
-                if !display.text.isEmpty { ClipboardPreviewText(entryID: entry.id, text: display.text, singleLine: display.singleLine) }
-            }
-            .padding(20)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(.horizontal, 14)
+        .frame(height: 44)
     }
 
     @ViewBuilder private func detailImageIconAction(
@@ -1164,6 +1246,8 @@ extension ClipboardKindFilter {
                 symbol: symbol,
                 label: label,
                 help: help,
+                size: 24,
+                iconSize: 12,
                 disabled: feature.imageEditing.isPreparing
             ) {
                 action(index)
@@ -1175,8 +1259,8 @@ extension ClipboardKindFilter {
                 }
             } label: {
                 Image(systemName: symbol)
-                    .font(.system(size: 13, weight: .regular))
-                    .frame(width: Design.iconButton, height: Design.iconButton)
+                    .font(.system(size: 12, weight: .regular))
+                    .frame(width: 24, height: 24)
                     .contentShape(Circle())
             }
             .menuStyle(.borderlessButton)
@@ -1188,29 +1272,37 @@ extension ClipboardKindFilter {
             .accessibilityLabel(L(label))
         }
     }
+}
 
-    private func detailFooter(entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
-        let sizeText = ByteCountFormatter.string(fromByteCount: Int64(entry.byteCount), countStyle: .file)
-        return HStack(spacing: 10) {
-            Text(sizeText)
-            if !display.text.isEmpty {
-                let lineCount = max(1, display.text.split(separator: "\n", omittingEmptySubsequences: false).count)
-                Text("·")
-                Text(String(format: L("%d 字符"), display.text.count))
-                Text("·")
-                Text(String(format: L("%d 行"), lineCount))
+private struct ClipboardDetailCopyButton: View {
+    let action: () -> Void
+    @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            action()
+            resetTask?.cancel()
+            withAnimation(Design.Animation.snappy) { copied = true }
+            resetTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(1200))
+                guard !Task.isCancelled else { return }
+                withAnimation(Design.Animation.snappy) { copied = false }
             }
-            Spacer(minLength: 8)
-            HStack(spacing: 8) {
-                Text(L("↵ 复制"))
-                Text(L("Esc 关闭"))
+        } label: {
+            Mac27GlassCapsule(spacing: 5, horizontalPadding: 10, height: 30) {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(copied ? .green : .primary)
+                Text(L("复制"))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.primary)
             }
-            .foregroundStyle(.tertiary)
         }
-        .font(.caption2.monospacedDigit())
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 16)
-        .frame(height: 36)
+        .buttonStyle(.plain)
+        .help(L("复制") + " ↵")
+        .accessibilityLabel(L("复制"))
+        .onDisappear { resetTask?.cancel() }
     }
 }
 

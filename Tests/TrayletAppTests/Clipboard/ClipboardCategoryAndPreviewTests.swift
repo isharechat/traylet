@@ -199,7 +199,7 @@ import TrayletCore
             backingScale: 2.0,
             screenVisibleFrame: screen
         )
-        #expect(natural == NSSize(width: 424, height: 406))
+        #expect(natural == NSSize(width: 424, height: 402))
 
         // Tiny icon clamps safely to minimum window size so controls remain usable.
         let tiny = ClipboardFeature.preferredPreviewSize(

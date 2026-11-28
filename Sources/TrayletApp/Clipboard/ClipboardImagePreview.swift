@@ -163,14 +163,17 @@ enum ClipboardImageZoom: Equatable, Sendable {
     @ObservedObject private var feature: ClipboardFeature
     @ObservedObject private var controller: ClipboardController
     @ObservedObject private var imageEditing: ClipboardImageEditing
+    @ObservedObject private var appearance = AppearanceState.shared
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.colorScheme) private var colorScheme
     let entry: ClipboardEntry
 
     @State private var image: NSImage?
     @State private var pixelSize: CGSize?
     @State private var zoom: ClipboardImageZoom = .fit
     @State private var viewportSize: CGSize = .zero
-    @State private var panOffset: CGSize = .zero
-    @State private var dragBaseOffset: CGSize?
+    @State private var panResetToken = 0
 
     init(feature: ClipboardFeature, entry: ClipboardEntry) {
         self.feature = feature
@@ -178,6 +181,8 @@ enum ClipboardImageZoom: Equatable, Sendable {
         self.imageEditing = feature.imageEditing
         self.entry = entry
     }
+
+    private var usesGlass: Bool { appearance.glassActive && !reduceTransparency && contrast != .increased }
 
     private var naturalImageSize: CGSize {
         if let pixelSize, pixelSize.width > 0, pixelSize.height > 0 {
@@ -209,12 +214,25 @@ enum ClipboardImageZoom: Equatable, Sendable {
         let currentEntry = controller.entries.first(where: { $0.id == entry.id }) ?? entry
         VStack(spacing: 0) {
             header(entry: currentEntry)
-            canvas
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            ClipboardImagePanCanvas(
+                image: image,
+                imageSize: renderedImageSize,
+                canToggleZoom: image != nil,
+                resetToken: panResetToken,
+                onViewportChange: { viewportSize = $0 },
+                onDoubleTap: {
+                    if zoom == .fit {
+                        setZoom(fitScale < 0.98 ? .scale(1.0) : .scale(1.5), resetPan: true)
+                    } else {
+                        setZoom(.fit, resetPan: true)
+                    }
+                }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
-            footer
-                .padding(.horizontal, 14)
-                .frame(height: 36)
+            footer(entry: currentEntry)
+                .padding(.horizontal, 12)
+                .frame(height: 40)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .mac27ContentSurface()
@@ -245,8 +263,7 @@ enum ClipboardImageZoom: Equatable, Sendable {
         .task(id: entry.id) {
             image = nil
             zoom = .fit
-            panOffset = .zero
-            dragBaseOffset = nil
+            panResetToken &+= 1
             guard let data = currentEntry.imageData else { pixelSize = nil; return }
             pixelSize = ClipboardEntry.imagePixelSize(for: data)
             image = await ClipboardThumbnails.fullImage(data, key: currentEntry.digest)
@@ -256,50 +273,123 @@ enum ClipboardImageZoom: Equatable, Sendable {
     private func setZoom(_ next: ClipboardImageZoom, resetPan: Bool = false) {
         zoom = next
         if resetPan {
-            panOffset = .zero
-            dragBaseOffset = nil
-        } else {
-            let base = naturalImageSize
-            let nextScale = next.effectiveScale(currentFitScale: fitScale)
-            let nextImageSize = CGSize(width: max(1, base.width * nextScale), height: max(1, base.height * nextScale))
-            panOffset = ClipboardImageZoom.clampedPanOffset(proposed: panOffset, imageSize: nextImageSize, viewportSize: viewportSize)
+            panResetToken &+= 1
         }
     }
 
     private func header(entry: ClipboardEntry) -> some View {
-        let indices = ClipboardImageEditing.imageIndices(in: entry)
         let sizeText = ByteCountFormatter.string(fromByteCount: Int64(entry.byteCount), countStyle: .file)
-        return Mac27ToolbarBar(leadingPadding: Design.Layout.trafficLightsClearance, trailingPadding: 12) {
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(entry.application)
-                            .font(.system(size: 13, weight: .bold))
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        StatusPill(text: L("图片"), tint: .purple)
-                    }
-                    HStack(spacing: 5) {
-                        Text(entry.capturedAt.formatted(date: .abbreviated, time: .shortened))
-                        if let pixelSize {
-                            Text("·")
-                            Text("\(Int(pixelSize.width)) × \(Int(pixelSize.height)) px")
-                        }
-                        Text("·")
-                        Text(sizeText)
-                    }
+        return HStack(spacing: 8) {
+            Text(entry.application)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(entry.application)
+            StatusPill(text: L("图片"), tint: .purple)
+                .fixedSize()
+            Spacer(minLength: 8)
+            HStack(spacing: 5) {
+                if let pixelSize {
+                    Text("\(Int(pixelSize.width)) × \(Int(pixelSize.height)) px")
+                    Text("·")
+                }
+                Text(sizeText)
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize()
+        }
+        .padding(.leading, Design.Layout.trafficLightsClearance)
+        .padding(.trailing, 12)
+        .frame(height: 36)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            if usesGlass {
+                Rectangle().fill(.bar)
+            } else {
+                Rectangle().fill(Design.SolidSurface.toolbar(for: colorScheme))
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Divider()
+        }
+    }
+
+    private func previewMultiImageActionMenu(
+        symbol: String,
+        label: String,
+        help: String,
+        indices: [Int],
+        action: @escaping (Int) -> Void
+    ) -> some View {
+        Menu {
+            ForEach(Array(indices.enumerated()), id: \.element) { offset, index in
+                Button(String(format: L("图片 %d"), offset + 1)) { action(index) }
+            }
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .regular))
+                .frame(width: 22, height: 22)
+                .contentShape(Circle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(imageEditing.isPreparing)
+        .opacity(imageEditing.isPreparing ? 0.4 : 1)
+        .help(L(help))
+        .accessibilityLabel(L(label))
+    }
+
+    private func footer(entry: ClipboardEntry) -> some View {
+        let indices = ClipboardImageEditing.imageIndices(in: entry)
+        return HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                WorkspaceIconButton(
+                    symbol: "minus.magnifyingglass",
+                    label: "缩小",
+                    size: 22,
+                    iconSize: 11,
+                    disabled: image == nil || currentScale <= ClipboardImageZoom.minScale + 0.001
+                ) {
+                    setZoom(zoom.zoomOut(currentFitScale: fitScale))
+                }
+                zoomModeButton(title: L("适应"), active: zoom == .fit) {
+                    setZoom(.fit, resetPan: true)
+                }
+                zoomModeButton(title: L("实际大小"), active: zoom == .scale(1.0)) {
+                    setZoom(.scale(1.0), resetPan: true)
+                }
+                WorkspaceIconButton(
+                    symbol: "plus.magnifyingglass",
+                    label: "放大",
+                    size: 22,
+                    iconSize: 11,
+                    disabled: image == nil || currentScale >= ClipboardImageZoom.maxScale - 0.001
+                ) {
+                    setZoom(zoom.zoomIn(currentFitScale: fitScale))
+                }
+                Text("\(zoom.displayPercentage(currentFitScale: fitScale))%")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                }
+                    .frame(minWidth: 34, alignment: .leading)
             }
-            Spacer(minLength: 8)
-            Mac27GlassCapsule(spacing: 2, horizontalPadding: 4) {
+            Spacer(minLength: 6)
+            if viewportSize.width >= 500 {
+                Text(L("Esc 关闭"))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                    .fixedSize()
+            }
+            Mac27GlassCapsule(spacing: 1, horizontalPadding: 3, height: 26) {
                 if indices.count == 1, let index = indices.first {
                     WorkspaceIconButton(
                         symbol: "text.viewfinder",
                         label: "OCR 识别",
                         help: "OCR 识别",
+                        size: 22,
+                        iconSize: 11,
                         disabled: imageEditing.isPreparing
                     ) {
                         feature.openOCRImage(entry.id, itemIndex: index)
@@ -308,6 +398,8 @@ enum ClipboardImageZoom: Equatable, Sendable {
                         symbol: "character.bubble",
                         label: "截图翻译",
                         help: "截图翻译",
+                        size: 22,
+                        iconSize: 11,
                         disabled: imageEditing.isPreparing
                     ) {
                         feature.recognizeImage(entry.id, itemIndex: index)
@@ -316,6 +408,8 @@ enum ClipboardImageZoom: Equatable, Sendable {
                         symbol: "pencil",
                         label: "编辑图片",
                         help: "编辑副本，保留历史原件",
+                        size: 22,
+                        iconSize: 11,
                         disabled: imageEditing.isPreparing
                     ) {
                         feature.editImage(entry.id, itemIndex: index)
@@ -334,48 +428,56 @@ enum ClipboardImageZoom: Equatable, Sendable {
                 WorkspaceIconButton(
                     symbol: entry.favorite ? "star.fill" : "star",
                     label: entry.favorite ? "取消收藏" : "收藏",
-                    tint: entry.favorite ? .orange : nil
+                    tint: entry.favorite ? .orange : nil,
+                    size: 22,
+                    iconSize: 11
                 ) {
                     feature.runMutation { await controller.toggleFavorite(entry.id) }
                 }
-                CopyIconButton(label: "复制") {
+                CopyIconButton(label: "复制", size: 22, iconSize: 11) {
                     controller.copy(entry.id)
                 }
             }
         }
     }
 
-    private func previewMultiImageActionMenu(
-        symbol: String,
-        label: String,
-        help: String,
-        indices: [Int],
-        action: @escaping (Int) -> Void
-    ) -> some View {
-        Menu {
-            ForEach(Array(indices.enumerated()), id: \.element) { offset, index in
-                Button(String(format: L("图片 %d"), offset + 1)) { action(index) }
-            }
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 13, weight: .regular))
-                .frame(width: Design.iconButton, height: Design.iconButton)
-                .contentShape(Circle())
+    private func zoomModeButton(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(active ? .semibold : .regular))
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06), in: Capsule())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
+        .disabled(image == nil)
         .fixedSize()
-        .disabled(imageEditing.isPreparing)
-        .opacity(imageEditing.isPreparing ? 0.4 : 1)
-        .help(L(help))
-        .accessibilityLabel(L(label))
     }
+}
 
-    private var canvas: some View {
+/// GPU-backed pan/drag viewport isolated from header/footer metadata formatting so dragging runs at native frame rate.
+private struct ClipboardImagePanCanvas: View {
+    let image: NSImage?
+    let imageSize: CGSize
+    let canToggleZoom: Bool
+    let resetToken: Int
+    let onViewportChange: (CGSize) -> Void
+    let onDoubleTap: () -> Void
+
+    @State private var viewportSize: CGSize = .zero
+    @State private var committedOffset: CGSize = .zero
+    @GestureState private var dragTranslation: CGSize = .zero
+    @GestureState private var isDragging = false
+
+    var body: some View {
         GeometryReader { geometry in
-            let imageSize = renderedImageSize
+            let rawOffset = CGSize(
+                width: committedOffset.width + dragTranslation.width,
+                height: committedOffset.height + dragTranslation.height
+            )
             let effectiveOffset = ClipboardImageZoom.clampedPanOffset(
-                proposed: panOffset,
+                proposed: rawOffset,
                 imageSize: imageSize,
                 viewportSize: geometry.size
             )
@@ -390,8 +492,9 @@ enum ClipboardImageZoom: Equatable, Sendable {
                             RoundedRectangle(cornerRadius: Design.Radius.control)
                                 .strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.5)
                         )
+                        .drawingGroup(opaque: false)
                         .offset(effectiveOffset)
-                        .modifier(GrabCursorModifier(dragging: dragBaseOffset != nil))
+                        .modifier(GrabCursorModifier(dragging: isDragging))
                 } else {
                     ProgressView()
                 }
@@ -401,101 +504,53 @@ enum ClipboardImageZoom: Equatable, Sendable {
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 1)
-                    .onChanged { value in
-                        guard image != nil else { return }
-                        let base = dragBaseOffset ?? effectiveOffset
-                        if dragBaseOffset == nil { dragBaseOffset = base }
-                        panOffset = ClipboardImageZoom.clampedPanOffset(
-                            proposed: CGSize(
-                                width: base.width + value.translation.width,
-                                height: base.height + value.translation.height
-                            ),
-                            imageSize: renderedImageSize,
-                            viewportSize: geometry.size
-                        )
+                    .updating($dragTranslation) { value, state, _ in
+                        state = value.translation
+                    }
+                    .updating($isDragging) { _, state, _ in
+                        state = true
                     }
                     .onEnded { value in
-                        guard image != nil else { dragBaseOffset = nil; return }
-                        let base = dragBaseOffset ?? effectiveOffset
-                        panOffset = ClipboardImageZoom.clampedPanOffset(
+                        guard image != nil else { return }
+                        committedOffset = ClipboardImageZoom.clampedPanOffset(
                             proposed: CGSize(
-                                width: base.width + value.translation.width,
-                                height: base.height + value.translation.height
+                                width: committedOffset.width + value.translation.width,
+                                height: committedOffset.height + value.translation.height
                             ),
-                            imageSize: renderedImageSize,
+                            imageSize: imageSize,
                             viewportSize: geometry.size
                         )
-                        dragBaseOffset = nil
                     }
             )
             .onTapGesture(count: 2) {
-                guard image != nil else { return }
-                if zoom == .fit {
-                    setZoom(fitScale < 0.98 ? .scale(1.0) : .scale(1.5), resetPan: true)
-                } else {
-                    setZoom(.fit, resetPan: true)
-                }
+                guard image != nil, canToggleZoom else { return }
+                committedOffset = .zero
+                onDoubleTap()
             }
-            .onAppear { viewportSize = geometry.size }
-            .onChange(of: geometry.size) { _, newValue in
-                viewportSize = newValue
-                panOffset = ClipboardImageZoom.clampedPanOffset(
-                    proposed: panOffset,
-                    imageSize: renderedImageSize,
-                    viewportSize: newValue
+            .onAppear {
+                viewportSize = geometry.size
+                onViewportChange(geometry.size)
+            }
+            .onChange(of: geometry.size) { _, newSize in
+                viewportSize = newSize
+                onViewportChange(newSize)
+                committedOffset = ClipboardImageZoom.clampedPanOffset(
+                    proposed: committedOffset,
+                    imageSize: imageSize,
+                    viewportSize: newSize
                 )
             }
+            .onChange(of: imageSize) { _, newImageSize in
+                committedOffset = ClipboardImageZoom.clampedPanOffset(
+                    proposed: committedOffset,
+                    imageSize: newImageSize,
+                    viewportSize: viewportSize
+                )
+            }
+            .onChange(of: resetToken) { _, _ in
+                committedOffset = .zero
+            }
         }
-    }
-
-    private var footer: some View {
-        HStack(spacing: 8) {
-            WorkspaceIconButton(
-                symbol: "minus.magnifyingglass",
-                label: "缩小",
-                size: 24,
-                iconSize: 12,
-                disabled: image == nil || currentScale <= ClipboardImageZoom.minScale + 0.001
-            ) {
-                setZoom(zoom.zoomOut(currentFitScale: fitScale))
-            }
-            zoomModeButton(title: L("适应"), active: zoom == .fit) {
-                setZoom(.fit, resetPan: true)
-            }
-            zoomModeButton(title: L("实际大小"), active: zoom == .scale(1.0)) {
-                setZoom(.scale(1.0), resetPan: true)
-            }
-            WorkspaceIconButton(
-                symbol: "plus.magnifyingglass",
-                label: "放大",
-                size: 24,
-                iconSize: 12,
-                disabled: image == nil || currentScale >= ClipboardImageZoom.maxScale - 0.001
-            ) {
-                setZoom(zoom.zoomIn(currentFitScale: fitScale))
-            }
-            Text("\(zoom.displayPercentage(currentFitScale: fitScale))%")
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 38, alignment: .leading)
-            Spacer(minLength: 8)
-            Text(L("Esc 关闭"))
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-        }
-    }
-
-    private func zoomModeButton(title: String, active: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(active ? .semibold : .regular))
-                .foregroundStyle(active ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 8)
-                .frame(height: 22)
-                .background(active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06), in: Capsule())
-        }
-        .buttonStyle(.plain)
-        .disabled(image == nil)
     }
 }
 

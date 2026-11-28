@@ -306,4 +306,13 @@ import Testing
         #expect(!controller.isOpen && !chineseController.isOpen)
         await clipboard.shutdownAndWait()
     }
+
+    @Test func aboutMetadataIncludesSummaryAndRepositoryLink() {
+        #expect(SettingsWorkspaceView.repositoryURL == URL(string: "https://github.com/isharechat/traylet"))
+        let zhSummary = SettingsWorkspaceView.appSummary(english: false)
+        let enSummary = SettingsWorkspaceView.appSummary(english: true)
+        #expect(!zhSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect(!enSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        #expect(zhSummary != enSummary)
+    }
 }
