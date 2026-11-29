@@ -48,7 +48,7 @@ import Testing
         let scope = "Synthetic local fixtures; no general pasteboard, screen capture, network, AI, user data, keys, installation, foreground UI or permissions."
         let unmeasured = [
             "Real capture/hotkey-to-overlay and LaunchServices latency; synthetic rendering does not measure them.",
-            "Scrolling capture: no current module; not measurable and not restored.",
+            "Live scrolling capture window animation and ScreenCaptureKit display stream throughput.",
             "SwiftUI list rendering, real pasteboard polling, disk persistence, energy and CPU utilization.",
             "MainActor blocking for async refresh: reported wall time includes executor scheduling, not a synchronous-blocking measurement."
         ]

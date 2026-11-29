@@ -37,8 +37,8 @@ enum PermissionKind: String, CaseIterable, Codable, Sendable {
     /// Full usage line for the Permissions settings pane.
     func detail(english: Bool) -> String {
         switch self {
-        case .screenRecording: english ? "Required for captures (region / full screen)" : "截图功能需要（区域/整屏截图）"
-        case .accessibility: english ? "Brings selected text from other apps into Input Translation" : "输入翻译时带入其他应用的选中文字"
+        case .screenRecording: english ? "Required for captures (region / full screen / scrolling)" : "截图功能需要（区域/整屏/滚动截图）"
+        case .accessibility: english ? "Brings selected text into Input Translation and powers auto-scroll capture" : "用于输入翻译带入选中文字，及自动滚动截图"
         case .loginItem: english ? "Open Traylet in the menu bar after login" : "登录后在菜单栏自动打开 Traylet"
         }
     }

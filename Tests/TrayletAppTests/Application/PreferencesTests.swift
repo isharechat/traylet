@@ -43,5 +43,21 @@ import Testing
         #expect(store.failure == nil)
         #expect(ShortcutAssignment.valid(store.value.shortcuts))
         #expect(store.value.shortcuts.contains(where: { $0.action == .ocr }))
+        #expect(store.value.shortcuts.contains(where: { $0.action == .scrollingCapture }))
+    }
+
+    @Test func legacySixActionPreferencesBackfillScrollingCaptureSafely() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("traylet-v2-legacy-6-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let legacyShortcuts = ShortcutAssignment.defaults.filter { $0.action != .scrollingCapture }
+        let payload: [String: Any] = [
+            "schemaVersion": 2,
+            "shortcuts": try JSONSerialization.jsonObject(with: JSONEncoder().encode(legacyShortcuts))
+        ]
+        try JSONSerialization.data(withJSONObject: payload).write(to: file)
+        let store = PreferencesStore(file: file)
+        #expect(store.failure == nil)
+        #expect(ShortcutAssignment.valid(store.value.shortcuts))
+        #expect(store.value.shortcuts.first(where: { $0.action == .scrollingCapture })?.chord == KeyChord(keyCode: 37, modifiers: [.control, .option, .shift]))
     }
 }

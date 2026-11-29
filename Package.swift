@@ -7,7 +7,7 @@ let package = Package(
     products: [.executable(name: "Traylet", targets: ["TrayletApp"])],
     targets: [
         .target(name: "TrayletCore"),
-        .executableTarget(name: "TrayletApp", dependencies: ["TrayletCore"], exclude: ["Capture/Scrolling"], resources: [.copy("Resources/TrayletAppIcon.png")]),
-        .testTarget(name: "TrayletAppTests", dependencies: ["TrayletCore", "TrayletApp"], exclude: ["Capture/Scrolling"])
+        .executableTarget(name: "TrayletApp", dependencies: ["TrayletCore"], resources: [.copy("Resources/TrayletAppIcon.png")]),
+        .testTarget(name: "TrayletAppTests", dependencies: ["TrayletCore", "TrayletApp"])
     ]
 )

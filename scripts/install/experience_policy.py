@@ -1,4 +1,4 @@
-"""Explicit local-experience scope; never treats deferred development files as tested."""
+"""Explicit local-experience scope; verifies every Swift source and test is compiled."""
 from pathlib import Path
 import hashlib
 
@@ -21,13 +21,11 @@ def experience_scope(root, description):
             compiled.add(path)
     all_sources = {p.resolve() for directory in ('Sources', 'Tests/TrayletAppTests')
                    for p in (root/directory).rglob('*.swift')}
-    deferred_dirs = [root/'Sources/TrayletApp/Capture/Scrolling', root/'Tests/TrayletAppTests/Capture/Scrolling']
-    deferred = {p for p in all_sources if any(p.is_relative_to(d) for d in deferred_dirs)}
-    if not deferred or compiled != all_sources - deferred:
-        raise RuntimeError('Compiled scope must contain every completed source and exclude only deferred scrolling.')
+    if compiled != all_sources:
+        raise RuntimeError('Compiled scope must contain every source and test file.')
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     return {'compiledSwiftFiles': {str(p.relative_to(root)): digest(p) for p in sorted(compiled)},
-            'excludedDevelopmentFiles': {str(p.relative_to(root)): digest(p) for p in sorted(deferred)}}
+            'excludedDevelopmentFiles': {}}
 
 
 def experience_blockers(counts, reports, binary_sha):

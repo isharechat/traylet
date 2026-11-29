@@ -11,6 +11,7 @@ import TrayletCore
     let clipboard: ClipboardFeature
     let editor: CaptureEditorController
     let capture: CaptureSession
+    let scrollCapture: ScrollCaptureCoordinator
     let settings: SettingsController
     let updater: UpdateController
     let clipboardEditing: ClipboardEditorBridge
@@ -73,13 +74,13 @@ import TrayletCore
         )
         let ocr = OCRController(configuration: ocrConfiguration)
         self.ocr = ocr
-        let editor = CaptureEditorController(), capture = CaptureSession()
-        self.editor = editor; self.capture = capture
+        let editor = CaptureEditorController(), capture = CaptureSession(), scrollCapture = ScrollCaptureCoordinator()
+        self.editor = editor; self.capture = capture; self.scrollCapture = scrollCapture
         clipboardEditing = ClipboardEditorBridge(clipboard: clipboard, editor: editor, canPresent: {
-            editor.discardHiddenSession(); return !capture.isBusy
+            editor.discardHiddenSession(); return !capture.isBusy && !scrollCapture.isBusy
         })
         clipboardTranslation = ClipboardTranslationBridge(clipboard: clipboard, translation: translation, ocr: ocr, canPresent: {
-            editor.discardHiddenSession(); return !capture.isBusy && !editor.isOpen
+            editor.discardHiddenSession(); return !capture.isBusy && !scrollCapture.isBusy && !editor.isOpen
         })
         let settingsActions = SettingsActions(preferences: preferences, login: SystemLoginItem())
         let updater = UpdateController(preferences: preferences, actions: settingsActions)
@@ -235,7 +236,7 @@ import TrayletCore
         guard !terminating, shortcuts.recordingAction == nil, shortcuts.conflict == nil else { return }
         guard AuthorizationGate.allowsFeatures(welcomeCompleted: preferences.value.hasCompletedWelcome) else { showWelcome(); return }
         editor.discardHiddenSession()
-        guard !editor.isOpen, !capture.isBusy else { NSSound.beep(); return }
+        guard !editor.isOpen, !capture.isBusy, !scrollCapture.isBusy else { NSSound.beep(); return }
         switch action {
         case .inputTranslation:
             let needsAccessibility = !selectedText.isAuthorized
@@ -252,7 +253,29 @@ import TrayletCore
                 isTerminated: { [weak self] in self?.terminating ?? true }
             )
         case .clipboard: clipboard.present()
+        case .scrollingCapture: startScrollingCapture()
         case .regionCapture, .screenCapture, .captureTranslation, .ocr: startCapture(action)
+        }
+    }
+    private func startScrollingCapture() {
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main else {
+            showProblem("没有可用的屏幕。"); return
+        }
+        previousApp = NSWorkspace.shared.frontmostApplication; previousWindow = NSApp.keyWindow
+        _ = scrollCapture.begin(on: screen, previousApp: previousApp) { [weak self] result in
+            guard let self, !self.terminating else { return }
+            switch result {
+            case .success(let payload):
+                let visibleFrame = NSScreen.screens.first(where: { $0.frame == payload.screenFrame })?.visibleFrame ?? payload.screenFrame
+                if !self.editor.presentScrolled(pixels: payload.pixels, backingScaleFactor: payload.backingScaleFactor, availableFrame: visibleFrame) {
+                    self.restoreFocus()
+                    self.showProblem("无法打开滚动截图编辑器，请重试。")
+                }
+            case .failure(let error):
+                self.restoreFocus()
+                if case FeatureIssue.cancelled = error { return }
+                self.showProblem((error as? FeatureIssue)?.localizedDescription ?? "无法完成滚动截图，请检查权限并重试。")
+            }
         }
     }
     private func startCapture(_ action: Action) {
@@ -451,7 +474,7 @@ import TrayletCore
         welcome?.close(); welcome = nil; welcomeBacking = nil
         recoveryWindow?.close(); recoveryWindow = nil; recoveryBacking = nil
         progress?.close(); progress = nil
-        clipboardEditing.abandon(); capture.cancel()
+        clipboardEditing.abandon(); capture.cancel(); scrollCapture.cancel()
         editor.cancel(restoreFocus: false); editor.closeFloatingPanels()
         updater.stopAutomaticChecks()
         shortcuts.stop(); ocr.close(); translation.close(); settings.close()

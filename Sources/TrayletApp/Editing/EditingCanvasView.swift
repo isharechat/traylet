@@ -7,6 +7,7 @@ import SwiftUI
     let colorPanel = EditingColorPanel()
     let selectingForTranslation: Bool
     let selectingForOCR: Bool
+    let scrollableTallMode: Bool
     var onCancel: (() -> Void)?
     var onSave: (() -> Void)?
     var onTranslate: (() -> Void)?
@@ -45,8 +46,8 @@ import SwiftUI
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { true }
 
-    init(session:EditingSession,selectingForTranslation:Bool,selectingForOCR:Bool = false) {
-        self.session = session; self.selectingForTranslation = selectingForTranslation; self.selectingForOCR = selectingForOCR
+    init(session:EditingSession,selectingForTranslation:Bool,selectingForOCR:Bool = false,scrollableTallMode:Bool = false) {
+        self.session = session; self.selectingForTranslation = selectingForTranslation; self.selectingForOCR = selectingForOCR; self.scrollableTallMode = scrollableTallMode
         // Decode the screenshot once; drawing must never re-decode PNG data.
         backdrop = session.sourceImage.map { NSImage(cgImage:$0,size:session.document.canvas) } ?? NSImage(size:session.document.canvas)
         super.init(frame:CGRect(origin:.zero,size:session.document.canvas))
@@ -101,12 +102,19 @@ import SwiftUI
         guard drag == nil, finishText(), let selection = session.document.selection else { return }
         // Reserve room for the fixed-size controls below the fitted selection.
         let available = CGRect(x:24, y:24, width:max(1,bounds.width-48), height:max(1,bounds.height-128))
-        session.viewport.fit(selection, in:available, canvas:session.document.canvas)
+        let minimumScale: CGFloat = scrollableTallMode ? 0.04 : 0.25
+        session.viewport.fit(selection, in:available, canvas:session.document.canvas, minimumScale:minimumScale)
         needsDisplay = true; needsLayout = true
     }
     private func resetView() {
         guard drag == nil, finishText() else { return }
-        session.viewport.reset(); needsDisplay = true; needsLayout = true
+        if scrollableTallMode {
+            let available = CGRect(x:20, y:16, width:max(1,bounds.width-40), height:max(1,bounds.height-90))
+            session.viewport.fitWidthTop(in:available, canvas:session.document.canvas)
+        } else {
+            session.viewport.reset()
+        }
+        needsDisplay = true; needsLayout = true
     }
 
     /// A successful copy ends the capture; failures keep the edit open with the message.
@@ -467,6 +475,30 @@ import SwiftUI
             if mark.tool == .number || mark.tool == .pencil || mark.tool == .blur || mark.tool == .redaction || mark.tool == .highlight || hypot(first.x-last.x,first.y-last.y) >= 2 { session.document.append(mark) }
         }
         preview = nil; previewDamage = .null; drag = nil; needsDisplay = true; updateCursor(at:convert(event.locationInWindow,from:nil))
+    }
+    override func scrollWheel(with event:NSEvent) {
+        guard drag == nil, editor == nil else { super.scrollWheel(with:event); return }
+        let viewPoint = convert(event.locationInWindow,from:nil)
+        if event.modifierFlags.contains(.command) {
+            let rawDelta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 10
+            guard abs(rawDelta) > 0.01 else { return }
+            let factor = pow(1.015, rawDelta)
+            session.viewport.zoom(by:factor, around:viewPoint, in:bounds, canvas:session.document.canvas, minimumScale:scrollableTallMode ? 0.04 : 0.25)
+        } else {
+            let stepFactor: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 14
+            let dx = event.scrollingDeltaX * stepFactor
+            let dy = event.scrollingDeltaY * stepFactor
+            guard abs(dx) > 0.01 || abs(dy) > 0.01 else { return }
+            session.viewport.pan(by:CGSize(width:dx,height:dy), in:bounds, canvas:session.document.canvas)
+        }
+        needsDisplay = true; needsLayout = true
+    }
+    override func magnify(with event:NSEvent) {
+        guard drag == nil, editor == nil else { super.magnify(with:event); return }
+        let viewPoint = convert(event.locationInWindow,from:nil)
+        let factor = max(0.5, min(2.0, 1 + event.magnification))
+        session.viewport.zoom(by:factor, around:viewPoint, in:bounds, canvas:session.document.canvas, minimumScale:scrollableTallMode ? 0.04 : 0.25)
+        needsDisplay = true; needsLayout = true
     }
     override func mouseMoved(with event:NSEvent) {
         let old = pointer, new = convert(event.locationInWindow,from:nil); pointer = new

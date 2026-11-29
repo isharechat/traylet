@@ -29,7 +29,8 @@ import Testing
         try driver.prepare(original).commit()
         let old = physical.registrations
         var transferred = original
-        transferred[0].chord = nil; transferred[2].chord = original[0].chord
+        let inputIndex = try #require(transferred.firstIndex(where: { $0.action == .inputTranslation }))
+        transferred[0].chord = nil; transferred[inputIndex].chord = original[0].chord
         try driver.prepare(transferred).commit()
         #expect(physical.registrations.values.contains(original[0].chord!))
         #expect(physical.registrationCalls == old.count)

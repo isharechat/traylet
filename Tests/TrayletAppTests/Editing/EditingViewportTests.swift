@@ -65,6 +65,53 @@ import TrayletCore
         #expect(view == EditingViewport())
     }
 
+    @Test func tallImagePresentationAndFitWidthTopPreserveLogicalScaleAndScrollableBounds() throws {
+        _ = NSApplication.shared
+        let screen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let presentation = try #require(TallImagePresentation(
+            pixelSize: CGSize(width: 1080, height: 8000),
+            backingScaleFactor: 2,
+            availableFrame: screen
+        ))
+        #expect(presentation.canvasSize == CGSize(width: 540, height: 4000))
+        #expect(presentation.contentSize.height <= screen.height)
+        var viewport = EditingViewport()
+        viewport.fitWidthTop(in: presentation.viewportFitRect, canvas: presentation.canvasSize)
+        #expect(viewport.scale == 1)
+        #expect(viewport.offset.y == presentation.viewportFitRect.minY)
+
+        // Zoom around cursor anchor keeps the anchor canvas coordinate invariant before clamping.
+        let anchor = CGPoint(x: 200, y: 300)
+        let beforeAnchor = viewport.canvasPoint(anchor)
+        viewport.zoom(by: 1.5, around: anchor, in: CGRect(origin: .zero, size: presentation.contentSize), canvas: presentation.canvasSize)
+        #expect(abs(viewport.scale - 1.5) < 0.001)
+        let afterAnchor = viewport.canvasPoint(anchor)
+        #expect(abs(beforeAnchor.x - afterAnchor.x) < 0.01 && abs(beforeAnchor.y - afterAnchor.y) < 0.01)
+
+        // Panning up/down stays clamped within reachable viewport margins.
+        viewport.pan(by: CGSize(width: 0, height: -2000), in: CGRect(origin: .zero, size: presentation.contentSize), canvas: presentation.canvasSize)
+        #expect(viewport.offset.y < 0)
+
+        // Controller presents tall scrolling captures at 1:1 logical canvas size without clipping pixel export.
+        let ctx = try #require(CGContext(
+            data: nil, width: 600, height: 2400, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(NSColor.systemBlue.cgColor); ctx.fill(CGRect(x: 0, y: 0, width: 600, height: 2400))
+        let cgImage = try #require(ctx.makeImage())
+        var capturedPanel: NSPanel?, capturedCanvas: EditingCanvasView?
+        let controller = CaptureEditorController(presentPanel: { capturedPanel = $0; capturedCanvas = $1 as? EditingCanvasView })
+        defer { controller.cancel() }
+        #expect(controller.presentScrolled(pixels: cgImage, backingScaleFactor: 2, availableFrame: screen))
+        let panel = try #require(capturedPanel), canvas = try #require(capturedCanvas)
+        #expect(canvas.scrollableTallMode)
+        #expect(canvas.session.document.canvas == CGSize(width: 300, height: 1200))
+        #expect(canvas.session.viewport.scale == 1)
+        #expect(!panel.isVisible)
+        let exported = try canvas.session.composite()
+        #expect(exported.width == 600 && exported.height == 2400)
+    }
+
     @Test func zoomedDrawingTinyRedactionBlurTextAndUndoMatchOriginalCoordinates() throws {
         let context = try #require(CGContext(data:nil,width:200,height:160,bitsPerComponent:8,bytesPerRow:0,
             space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))

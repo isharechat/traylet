@@ -60,6 +60,60 @@ import Testing
         #expect(sut.state.outcome?.reason == .targetChanged && sut.state.progress.stitching.acceptedFrames == 0)
         let scrolls = await driver.scrollCount; #expect(scrolls == 0)
     }
+
+    @Test func manualModeDoesNotInvokeDriverScrollAndStopsAfterIdleFollowingProgress() async throws {
+        let driver = SequenceScrollDriver(frames: [
+            try makePatternFrame(offset: 0),
+            try makePatternFrame(offset: 10),
+            try makePatternFrame(offset: 10),
+            try makePatternFrame(offset: 10)
+        ])
+        let clock = SyncTickBox()
+        let sut = ScrollCaptureSession(
+            driver: driver,
+            waitBetweenSteps: { _ in clock.advance(by: 1_000_000_000) },
+            nowNanoseconds: { clock.now() }
+        )
+        let target = ScrollTargetStamp(targetID: UUID(), geometryRevision: 1, pixelWidth: 16, pixelHeight: 30)
+        var request = ScrollCaptureRequest(target: target, mode: .manual)
+        request.stitching.minimumOverlapRows = 8
+        request.stitching.detectStickyBands = false
+        request.stitching.ignoreHorizontalMargins = false
+        request.manualIdleTimeoutNanoseconds = 2_000_000_000
+
+        var outcomes: [ScrollCaptureOutcome] = []
+        try #require(sut.start(request) { outcomes.append($0) })
+        await waitUntil { !sut.state.isBusy }
+        #expect(!sut.state.isBusy)
+        let outcome = try #require(outcomes.first)
+        #expect(outcome.reason == .noProgress)
+        #expect(outcome.image?.height == 40)
+        let scrolls = await driver.scrollCount
+        #expect(scrolls == 0)
+    }
+
+    @Test func finishRetainsStitchedImageWhileCancelDiscardsIt() async throws {
+        let driver = SequenceScrollDriver(frames: [
+            try makePatternFrame(offset: 0),
+            try makePatternFrame(offset: 10)
+        ], holdAfterExhausted: true)
+        let sut = ScrollCaptureSession(driver: driver, waitBetweenSteps: { _ in })
+        let target = ScrollTargetStamp(targetID: UUID(), geometryRevision: 1, pixelWidth: 16, pixelHeight: 30)
+        var request = ScrollCaptureRequest(target: target)
+        request.stitching.minimumOverlapRows = 8
+        request.stitching.detectStickyBands = false
+        request.stitching.ignoreHorizontalMargins = false
+
+        var outcomes: [ScrollCaptureOutcome] = []
+        try #require(sut.start(request) { outcomes.append($0) })
+        await waitUntil { sut.state.progress.stitching.acceptedFrames >= 2 }
+        sut.finish()
+        await waitUntil { !sut.state.isBusy }
+        let outcome = try #require(outcomes.first)
+        #expect(outcome.reason == .userFinished)
+        #expect(outcome.image?.height == 40)
+    }
+
     @Test func impossibleBudgetsAreRejectedBeforeInvokingTheDriver() async throws {
         let target = ScrollTargetStamp(targetID: UUID(), geometryRevision: 1, pixelWidth: 3, pixelHeight: 4)
         for field in 0..<4 {
@@ -79,6 +133,62 @@ import Testing
         }
     }
     private func settle() async { for _ in 0..<40 { await Task.yield() } }
+    private func waitUntil(_ condition: @MainActor () -> Bool) async {
+        for _ in 0..<200 {
+            if condition() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    private func makePatternFrame(offset: Int, width: Int = 16, height: Int = 30) throws -> ScrollCapturedFrame {
+        var data = Data()
+        for y in offset..<(offset + height) {
+            for x in 0..<width {
+                data.append(contentsOf: [UInt8((y * 17 + x * 3) % 251), UInt8((y * 29 + x * 11) % 251), UInt8((y * 43 + x * 7) % 251), 255])
+            }
+        }
+        let target = ScrollTargetStamp(targetID: UUID(), geometryRevision: 1, pixelWidth: width, pixelHeight: height)
+        return ScrollCapturedFrame(target: target, pixels: try ScrollPixelBuffer(width: width, height: height, rgba: data))
+    }
+}
+
+private final class SyncTickBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+    func advance(by delta: UInt64) {
+        lock.withLock { value += delta }
+    }
+    func now() -> UInt64 {
+        lock.withLock { value }
+    }
+}
+
+private actor SequenceScrollDriver: ScrollCaptureDriving {
+    private var frames: [ScrollCapturedFrame]
+    private var index = 0
+    private let holdAfterExhausted: Bool
+    private(set) var scrollCount = 0
+
+    init(frames: [ScrollCapturedFrame], holdAfterExhausted: Bool = false) {
+        self.frames = frames
+        self.holdAfterExhausted = holdAfterExhausted
+    }
+
+    func capture(expected: ScrollTargetStamp) async throws -> ScrollCapturedFrame {
+        if index < frames.count {
+            let f = frames[index]
+            index += 1
+            return ScrollCapturedFrame(target: expected, pixels: f.pixels)
+        }
+        if holdAfterExhausted {
+            try await Task.sleep(nanoseconds: 10_000_000_000)
+        }
+        return ScrollCapturedFrame(target: expected, pixels: frames.last!.pixels)
+    }
+
+    func scroll(_ direction: ScrollDirection, expected: ScrollTargetStamp) async throws {
+        scrollCount += 1
+    }
 }
 
 private actor HeldScrollDriver: ScrollCaptureDriving {

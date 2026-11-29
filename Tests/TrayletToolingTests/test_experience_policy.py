@@ -1,4 +1,3 @@
-import json
 from pathlib import Path
 import sys
 import tempfile
@@ -14,25 +13,23 @@ class ExperiencePolicyTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         for name in ['Sources/TrayletApp/Main.swift', 'Sources/TrayletCore/Domain.swift',
-                     'Sources/TrayletApp/Capture/Scrolling/Stub.swift', 'Tests/TrayletAppTests/Ready.swift',
-                     'Tests/TrayletAppTests/Capture/Scrolling/StubTests.swift']:
+                     'Sources/TrayletApp/Capture/Scrolling/ScrollStitcher.swift', 'Tests/TrayletAppTests/Ready.swift',
+                     'Tests/TrayletAppTests/Capture/Scrolling/ScrollStitcherTests.swift']:
             p = self.root/name; p.parent.mkdir(parents=True, exist_ok=True); p.write_text('// synthetic')
         self.description = {'targets': [
-            {'name': 'TrayletApp', 'path': 'Sources/TrayletApp', 'sources': ['Main.swift']},
+            {'name': 'TrayletApp', 'path': 'Sources/TrayletApp', 'sources': ['Main.swift', 'Capture/Scrolling/ScrollStitcher.swift']},
             {'name': 'TrayletCore', 'path': 'Sources/TrayletCore', 'sources': ['Domain.swift']},
-            {'name': 'TrayletAppTests', 'path': 'Tests/TrayletAppTests', 'sources': ['Ready.swift']}]}
+            {'name': 'TrayletAppTests', 'path': 'Tests/TrayletAppTests', 'sources': ['Ready.swift', 'Capture/Scrolling/ScrollStitcherTests.swift']}]}
 
-    def test_scope_records_only_compiled_sources_and_preserves_excluded_hashes(self):
+    def test_scope_records_all_compiled_sources_with_no_exclusions(self):
         scope = experience_scope(self.root, self.description)
-        self.assertEqual(len(scope['compiledSwiftFiles']), 3)
-        self.assertEqual(set(scope['excludedDevelopmentFiles']), {
-            'Sources/TrayletApp/Capture/Scrolling/Stub.swift', 'Tests/TrayletAppTests/Capture/Scrolling/StubTests.swift'})
+        self.assertEqual(len(scope['compiledSwiftFiles']), 5)
+        self.assertEqual(scope['excludedDevelopmentFiles'], {})
 
-    def test_accidentally_compiling_deferred_code_is_rejected(self):
-        self.description['targets'][0]['sources'].append('Capture/Scrolling/Stub.swift')
+    def test_omitting_scrolling_or_any_source_is_rejected(self):
+        self.description['targets'][0]['sources'].remove('Capture/Scrolling/ScrollStitcher.swift')
         with self.assertRaises(RuntimeError): experience_scope(self.root, self.description)
-
-    def test_omitting_completed_source_is_rejected(self):
+        self.description['targets'][0]['sources'].append('Capture/Scrolling/ScrollStitcher.swift')
         self.description['targets'][1]['sources'] = []
         with self.assertRaises(RuntimeError): experience_scope(self.root, self.description)
 

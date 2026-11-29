@@ -76,6 +76,13 @@ import TrayletCore
                 records.append(try await render(EditingCanvasView(session: redaction, selectingForTranslation: false), size: CGSize(width: 900, height: 620), name: "editor-redaction-\(label(scheme))", in: directory, scheme: scheme))
             }
 
+            let tallFixture = try syntheticTallImage()
+            let tallSession = EditingSession(image: tallFixture, canvas: CGSize(width: 480, height: 1400), fullScreen: true, writer: output)
+            tallSession.viewport.fitWidthTop(in: CGRect(x: 20, y: 16, width: 520, height: 420), canvas: tallSession.document.canvas)
+            for scheme in [ColorScheme.light, .dark] {
+                records.append(try await render(EditingCanvasView(session: tallSession, selectingForTranslation: false, scrollableTallMode: true), size: CGSize(width: 560, height: 520), name: "editor-scrolling-tall-\(label(scheme))", in: directory, scheme: scheme))
+            }
+
             let configuration = TranslationConfiguration(client: EvidenceAI())
             let controller = TranslationController(configuration: configuration, writer: output, availability: EvidenceResources(), recognizer: EvidenceRecognition(), speech: EvidenceSpeech())
             controller.flow.source = "en"; controller.flow.target = "zh-Hans"
@@ -206,6 +213,22 @@ import TrayletCore
         for i in 0..<30 { (i.isMultiple(of: 2) ? NSColor.systemTeal : NSColor.systemIndigo).setFill(); NSRect(x: CGFloat(920 + i * 18), y: 400, width: 9, height: 100).fill() }
         NSGraphicsContext.restoreGraphicsState()
         guard let data = bitmap.representation(using: .png, properties: [:]) else { throw EvidenceFailure.bitmap("fixture") }
+        return try RasterImage(pngData: data)
+    }
+
+    private static func syntheticTallImage() throws -> RasterImage {
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 960, pixelsHigh: 2800, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw EvidenceFailure.bitmap("tall-fixture") }
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
+        NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 960, height: 2800).fill()
+        for row in 0..<12 {
+            let y = 2600 - row * 210
+            NSColor(calibratedWhite: 0.96, alpha: 1).setFill()
+            NSBezierPath(roundedRect: NSRect(x: 48, y: y, width: 864, height: 170), xRadius: 16, yRadius: 16).fill()
+            ("Scrolling Section #\(row + 1)" as NSString).draw(at: CGPoint(x: 84, y: y + 106), withAttributes: [.font: NSFont.systemFont(ofSize: 34, weight: .semibold), .foregroundColor: NSColor.black])
+            ("Synthetic stitched slice · 1:1 logical width preview" as NSString).draw(at: CGPoint(x: 84, y: y + 50), withAttributes: [.font: NSFont.systemFont(ofSize: 24), .foregroundColor: NSColor.darkGray])
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw EvidenceFailure.bitmap("tall-fixture") }
         return try RasterImage(pngData: data)
     }
 }

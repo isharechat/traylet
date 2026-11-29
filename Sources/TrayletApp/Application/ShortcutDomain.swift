@@ -3,12 +3,13 @@ import Combine
 import TrayletCore
 
 enum Action: String, Codable, CaseIterable, Identifiable, Sendable {
-    case regionCapture, screenCapture, inputTranslation, captureTranslation, ocr, clipboard
+    case regionCapture, screenCapture, scrollingCapture, inputTranslation, captureTranslation, ocr, clipboard
     var id: String { rawValue }
     var title: String {
         switch self {
         case .regionCapture: "区域截图"
         case .screenCapture: "屏幕截图"
+        case .scrollingCapture: "滚动截图"
         case .inputTranslation: "输入翻译"
         case .captureTranslation: "截图翻译"
         case .ocr: "OCR 识别"
@@ -48,6 +49,7 @@ struct ShortcutAssignment: Codable, Equatable, Sendable {
         let modifiers: KeyModifiers = [.control, .option, .shift]
         return [.init(action: .regionCapture, chord: .init(keyCode: 0, modifiers: modifiers)),
             .init(action: .screenCapture, chord: .init(keyCode: 1, modifiers: modifiers)),
+            .init(action: .scrollingCapture, chord: .init(keyCode: 37, modifiers: modifiers)),
             .init(action: .inputTranslation, chord: .init(keyCode: 17, modifiers: modifiers)),
             .init(action: .captureTranslation, chord: .init(keyCode: 15, modifiers: modifiers)),
             .init(action: .ocr, chord: .init(keyCode: 31, modifiers: modifiers)),

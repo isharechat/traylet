@@ -42,6 +42,25 @@ import UniformTypeIdentifiers
         return true
     }
 
+    /// Opens a stitched tall scrolling capture in a resizable window at 1:1 logical width, scrolled to the top.
+    func presentScrolled(pixels:CGImage,backingScaleFactor:CGFloat,availableFrame:CGRect) -> Bool {
+        guard !isOpen,
+              let geometry = TallImagePresentation(pixelSize:CGSize(width:pixels.width,height:pixels.height),backingScaleFactor:backingScaleFactor,availableFrame:availableFrame) else { return false }
+        let session = EditingSession(pixels:pixels,canvas:geometry.canvasSize,fullScreen:true,writer:writer)
+        session.viewport.fitWidthTop(in:geometry.viewportFitRect,canvas:geometry.canvasSize)
+        let view = EditingCanvasView(session:session,selectingForTranslation:false,scrollableTallMode:true)
+        let window = EditingPanel(contentRect:CGRect(origin:.zero,size:geometry.contentSize),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+        window.minSize = CGSize(width:320,height:260)
+        window.setFrameOrigin(CGPoint(x:availableFrame.midX-window.frame.width/2,y:availableFrame.midY-window.frame.height/2))
+        window.title = L("滚动截图") + " · \(pixels.width) × \(pixels.height)"
+        window.isReleasedWhenClosed = false; window.level = .normal
+        window.isFloatingPanel = false; window.hidesOnDeactivate = false
+        window.backgroundColor = .windowBackgroundColor; window.isOpaque = true; window.hasShadow = true
+        window.acceptsMouseMovedEvents = true; window.delegate = self
+        mount(view,in:window)
+        return true
+    }
+
     init(writer: any ImageOutputWriting = SystemClipboardWriter(),
          floating: FloatingImageController = FloatingImageController(),
          chooseSaveDestination: @escaping (NSPanel, @escaping (URL?) -> Void) -> Void = { panel, completion in
@@ -158,14 +177,28 @@ import UniformTypeIdentifiers
             canvas.session.message = "无法合成截图；请重新框选。"
             return
         }
-        floating.present(cgImage: cgImage, initialFrame: floatRect(selection: selection, window: panel))
+        floating.present(cgImage: cgImage, initialFrame: floatRect(selection: selection, window: panel, canvas: canvas))
         cancel()
     }
 
     /// Maps the canvas selection back onto the screen so the floating window lands exactly where
-    /// the capture region was, at its on-screen size.
-    private func floatRect(selection: CGRect, window: NSWindow) -> CGRect {
+    /// the capture region was, at its on-screen size (fitted cleanly within the screen for tall captures).
+    private func floatRect(selection: CGRect, window: NSWindow, canvas: EditingCanvasView) -> CGRect {
         let content = window.contentRect(forFrameRect: window.frame)
+        if canvas.scrollableTallMode {
+            let screenVisible = (window.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
+            let maxW = max(120, screenVisible.width * 0.8)
+            let maxH = max(120, screenVisible.height * 0.85)
+            let ratio = min(1, min(maxW / max(1, selection.width), maxH / max(1, selection.height)))
+            let width = max(FloatingImageZoom.minimumSize.width, selection.width * ratio)
+            let height = max(FloatingImageZoom.minimumSize.height, selection.height * ratio)
+            return CGRect(
+                x: window.frame.midX - width / 2,
+                y: max(screenVisible.minY + 16, min(screenVisible.maxY - height - 16, window.frame.midY - height / 2)),
+                width: width,
+                height: height
+            )
+        }
         let originX = window.frame.minX + content.minX + selection.minX
         let originY = window.frame.minY + content.minY + content.height - selection.maxY
         return CGRect(x: originX, y: originY, width: selection.width, height: selection.height)
