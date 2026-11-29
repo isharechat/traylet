@@ -91,16 +91,11 @@ import SwiftUI
             Text(navigation.current.title(english: english))
                 .font(.system(size: 13, weight: .bold))
             Spacer(minLength: 8)
-            if navigation.current == .shortcuts {
+            if navigation.current == .shortcuts, shortcuts.recordingAction != nil {
                 Mac27GlassCapsule(spacing: 4, horizontalPadding: 10) {
-                    if shortcuts.recordingAction != nil {
-                        Button(text("取消录入", "Cancel Recording")) { shortcuts.cancel() }
-                            .buttonStyle(.plain)
-                            .font(.callout)
-                    }
-                    Button(text("恢复默认", "Restore Defaults")) { shortcuts.restoreDefaults() }
+                    Button(text("取消录入", "Cancel Recording")) { shortcuts.cancel() }
                         .buttonStyle(.plain)
-                        .font(.callout.weight(.medium))
+                        .font(.callout)
                 }
             }
         }
