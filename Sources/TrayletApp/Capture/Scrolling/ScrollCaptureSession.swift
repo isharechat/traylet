@@ -6,12 +6,15 @@ struct ScrollCaptureRequest: Sendable {
     let target: ScrollTargetStamp
     var mode: ScrollCaptureMode = .auto
     var stitching = ScrollStitchConfiguration()
-    var maximumFrames = 120
-    var maximumDurationNanoseconds: UInt64 = 60_000_000_000
+    /// Optional caps; `nil` leaves frame count and duration unbounded.
+    var maximumFrames: Int? = nil
+    var maximumDurationNanoseconds: UInt64? = nil
     var intervalNanoseconds: UInt64 = 140_000_000
     var duplicateLimit = 3
-    /// In manual mode, once scrolling begins, stops automatically after this idle duration without new motion.
-    var manualIdleTimeoutNanoseconds: UInt64 = 2_800_000_000
+    /// Pause duration applied after a duplicate frame in auto mode so lazy-loaded content has time to render.
+    var autoDuplicatePauseNanoseconds: UInt64 = 380_000_000
+    /// When set in auto mode, auto-stop requires both `duplicateLimit` and at least this idle duration since last progress.
+    var autoIdleTimeoutNanoseconds: UInt64? = nil
 }
 
 enum ScrollCaptureStopReason: Equatable, Sendable {
@@ -49,6 +52,7 @@ struct ScrollCaptureState: Sendable {
 @MainActor final class ScrollCaptureSession: ObservableObject {
     @Published private(set) var state = ScrollCaptureState()
     @Published private(set) var previewThumbnail: CGImage?
+    @Published private(set) var manualMismatchWarning = false
     private let driver: any ScrollCaptureDriving
     private let waitForDeadline: @Sendable (UInt64) async throws -> Void
     private let waitBetweenSteps: @Sendable (UInt64) async throws -> Void
@@ -88,15 +92,17 @@ struct ScrollCaptureState: Sendable {
         self.worker = worker
         self.completion = completion
         previewThumbnail = nil
+        manualMismatchWarning = false
         state = ScrollCaptureState(runID: id, phase: .capturing)
 
-        deadline = Task { [weak self, waitForDeadline] in
-            do { try await waitForDeadline(request.maximumDurationNanoseconds) } catch { return }
-            self?.stop(id, reason: .timedOut)
+        if let maxDuration = request.maximumDurationNanoseconds {
+            deadline = Task { [weak self, waitForDeadline] in
+                do { try await waitForDeadline(maxDuration) } catch { return }
+                self?.stop(id, reason: .timedOut)
+            }
         }
 
         work = Task { [weak self, driver, waitBetweenSteps, nowNanoseconds] in
-            var hasMovedInManualMode = false
             var lastProgressTimestamp = nowNanoseconds()
             do {
                 while self?.mayContinue(id) == true, !Task.isCancelled {
@@ -110,43 +116,53 @@ struct ScrollCaptureState: Sendable {
                         return
                     }
                     self?.receivedFrame(id)
-                    let (result, progress, thumb) = try await worker.append(sample.pixels, autoDetectDirection: request.mode == .manual)
+                    let outcome = try await worker.append(
+                        sample.pixels,
+                        autoDetectDirection: request.mode == .manual,
+                        tolerateManualMismatch: request.mode == .manual
+                    )
                     guard self?.mayContinue(id) == true, !Task.isCancelled else { return }
-                    let duplicates = self?.matched(result, progress: progress, thumbnail: thumb, id: id) ?? 0
+                    let duplicates = self?.matched(
+                        outcome.result,
+                        progress: outcome.progress,
+                        thumbnail: outcome.thumbnail,
+                        mismatchWarning: outcome.mismatchWarning,
+                        id: id
+                    ) ?? 0
 
-                    if case .accepted(let newRows, let overlapRows) = result {
-                        if overlapRows > 0 && newRows > 0 {
-                            hasMovedInManualMode = true
-                        }
+                    if case .accepted = outcome.result {
                         lastProgressTimestamp = nowNanoseconds()
                     }
 
-                    if request.mode == .auto {
-                        if duplicates >= request.duplicateLimit {
-                            self?.stop(id, reason: .noProgress)
-                            return
-                        }
-                    } else if hasMovedInManualMode {
-                        let elapsed = nowNanoseconds() >= lastProgressTimestamp ? nowNanoseconds() - lastProgressTimestamp : 0
-                        if elapsed >= request.manualIdleTimeoutNanoseconds {
+                    // Manual mode is strictly controlled by the user from start to finish: never auto-stop on idle or duplicates.
+                    if request.mode == .auto, duplicates >= request.duplicateLimit {
+                        let idleElapsed = nowNanoseconds() >= lastProgressTimestamp ? nowNanoseconds() - lastProgressTimestamp : 0
+                        let idleSatisfied = request.autoIdleTimeoutNanoseconds.map { idleElapsed >= $0 } ?? true
+                        if idleSatisfied {
                             self?.stop(id, reason: .noProgress)
                             return
                         }
                     }
 
-                    if (self?.state.progress.capturedFrames ?? 0) >= request.maximumFrames {
+                    if let maxFrames = request.maximumFrames, (self?.state.progress.capturedFrames ?? 0) >= maxFrames {
                         self?.stop(id, reason: .frameLimit)
                         return
                     }
 
                     guard self?.mayContinue(id) == true, !Task.isCancelled else { return }
                     if request.mode == .auto {
-                        self?.setPhase(.scrolling, id: id)
-                        try await driver.scroll(request.stitching.direction, expected: request.target)
-                        guard self?.mayContinue(id) == true, !Task.isCancelled else { return }
+                        // During initial duplicates, still nudge scroll intermittently to trigger lazy-loading IntersectionObservers.
+                        if duplicates == 0 || duplicates % 2 == 0 {
+                            self?.setPhase(.scrolling, id: id)
+                            try await driver.scroll(request.stitching.direction, expected: request.target)
+                            guard self?.mayContinue(id) == true, !Task.isCancelled else { return }
+                        }
+                        let sleepNs = duplicates > 0 ? max(request.intervalNanoseconds, request.autoDuplicatePauseNanoseconds) : request.intervalNanoseconds
+                        if sleepNs > 0 { try await waitBetweenSteps(sleepNs) }
+                    } else {
+                        let sleepNs = min(request.intervalNanoseconds, 65_000_000)
+                        if sleepNs > 0 { try await waitBetweenSteps(sleepNs) }
                     }
-                    let sleepNs = request.mode == .manual ? min(request.intervalNanoseconds, 65_000_000) : request.intervalNanoseconds
-                    if sleepNs > 0 { try await waitBetweenSteps(sleepNs) }
                 }
             } catch {
                 guard self?.mayContinue(id) == true else { return }
@@ -179,9 +195,16 @@ struct ScrollCaptureState: Sendable {
         state.phase = .matching
     }
 
-    private func matched(_ result: ScrollAppendResult, progress: ScrollStitchProgress, thumbnail: CGImage?, id: UUID) -> Int {
+    private func matched(
+        _ result: ScrollAppendResult,
+        progress: ScrollStitchProgress,
+        thumbnail: CGImage?,
+        mismatchWarning: Bool,
+        id: UUID
+    ) -> Int {
         guard mayContinue(id) else { return 0 }
         state.progress.stitching = progress
+        manualMismatchWarning = mismatchWarning
         if let thumbnail { previewThumbnail = thumbnail }
         switch result {
         case .accepted:
@@ -236,17 +259,26 @@ struct ScrollCaptureState: Sendable {
 
     private static func valid(_ request: ScrollCaptureRequest) -> Bool {
         let t = request.target, c = request.stitching
-        guard t.pixelWidth > 0, t.pixelHeight > 0, t.pixelWidth <= 64_000_000 / t.pixelHeight,
-              (1...512).contains(request.maximumFrames), request.maximumDurationNanoseconds > 0,
-              request.maximumDurationNanoseconds <= 300_000_000_000, request.intervalNanoseconds <= 5_000_000_000,
-              (1...16).contains(request.duplicateLimit), c.fixedHeaderRows >= 0, c.fixedFooterRows >= 0,
+        guard t.pixelWidth > 0, t.pixelHeight > 0, t.pixelWidth <= (Int.max / 4) / t.pixelHeight,
+              request.maximumFrames.map({ $0 >= 1 }) ?? true,
+              request.maximumDurationNanoseconds.map({ $0 > 0 }) ?? true,
+              request.intervalNanoseconds <= 10_000_000_000,
+              (1...64).contains(request.duplicateLimit), c.fixedHeaderRows >= 0, c.fixedFooterRows >= 0,
               c.fixedHeaderRows < t.pixelHeight, c.fixedFooterRows < t.pixelHeight - c.fixedHeaderRows else { return false }
-        let pixels = t.pixelWidth * t.pixelHeight
-        return c.minimumOverlapRows > 0 && c.minimumOverlapRows < t.pixelHeight - c.fixedHeaderRows - c.fixedFooterRows &&
-            c.maximumOutputHeight >= t.pixelHeight && c.maximumOutputHeight <= 64_000_000 &&
-            c.maximumOutputPixels >= pixels && c.maximumOutputPixels <= 64_000_000 &&
-            c.maximumWorkingBytes >= pixels * 4
+        let pixels = Int64(t.pixelWidth) * Int64(t.pixelHeight)
+        guard c.minimumOverlapRows > 0 && c.minimumOverlapRows < t.pixelHeight - c.fixedHeaderRows - c.fixedFooterRows else { return false }
+        if let maxH = c.maximumOutputHeight, maxH < t.pixelHeight { return false }
+        if let maxP = c.maximumOutputPixels, Int64(maxP) < pixels { return false }
+        if let maxB = c.maximumWorkingBytes, Int64(maxB) < pixels * 4 { return false }
+        return true
     }
+}
+
+private struct ScrollWorkerAppendOutput: @unchecked Sendable {
+    let result: ScrollAppendResult
+    let progress: ScrollStitchProgress
+    let thumbnail: CGImage?
+    let mismatchWarning: Bool
 }
 
 /// Keeps pixel work off the UI executor. Finalization drops accepted segments even if an old driver never resumes.
@@ -258,11 +290,16 @@ private actor ScrollCaptureWorker {
         stitcher = try ScrollStitcher(configuration: configuration)
     }
 
-    func append(_ image: ScrollPixelBuffer, autoDetectDirection: Bool = false) throws -> (ScrollAppendResult, ScrollStitchProgress, CGImage?) {
+    func append(
+        _ image: ScrollPixelBuffer,
+        autoDetectDirection: Bool = false,
+        tolerateManualMismatch: Bool = false
+    ) throws -> ScrollWorkerAppendOutput {
         try Task.checkCancellation()
         guard var currentStitcher = stitcher else { throw ScrollStitchFailure.invalidConfiguration }
 
         let result: ScrollAppendResult
+        var mismatchWarning = false
         if autoDetectDirection && currentStitcher.progress.acceptedFrames == 0 {
             firstFrameForDirectionProbe = image
             result = try currentStitcher.append(image)
@@ -277,23 +314,38 @@ private actor ScrollCaptureWorker {
                 reversedConfig.direction = currentStitcher.configuration.direction == .down ? .up : .down
                 var reversedStitcher = try ScrollStitcher(configuration: reversedConfig)
                 _ = try reversedStitcher.append(first)
-                let secondResult = try reversedStitcher.append(image)
-                currentStitcher = reversedStitcher
-                firstFrameForDirectionProbe = nil
-                result = secondResult
+                do {
+                    let secondResult = try reversedStitcher.append(image)
+                    currentStitcher = reversedStitcher
+                    firstFrameForDirectionProbe = nil
+                    result = secondResult
+                } catch ScrollStitchFailure.noOverlap where tolerateManualMismatch,
+                        ScrollStitchFailure.ambiguousOverlap where tolerateManualMismatch {
+                    result = .duplicate
+                    mismatchWarning = true
+                }
+            } catch ScrollStitchFailure.ambiguousOverlap where tolerateManualMismatch {
+                result = .duplicate
+                mismatchWarning = true
             }
         } else {
             firstFrameForDirectionProbe = nil
-            result = try currentStitcher.append(image)
+            do {
+                result = try currentStitcher.append(image)
+            } catch ScrollStitchFailure.noOverlap where tolerateManualMismatch && currentStitcher.progress.acceptedFrames >= 1,
+                    ScrollStitchFailure.ambiguousOverlap where tolerateManualMismatch && currentStitcher.progress.acceptedFrames >= 1 {
+                result = .duplicate
+                mismatchWarning = true
+            }
         }
 
         stitcher = currentStitcher
         let progress = currentStitcher.progress
         var thumb: CGImage?
         if case .accepted = result {
-            thumb = currentStitcher.makePreviewThumbnail(maxWidth: 240, maxHeight: 1000)
+            thumb = currentStitcher.makePreviewThumbnail(maxWidth: 240, maxHeight: 600)
         }
-        return (result, progress, thumb)
+        return ScrollWorkerAppendOutput(result: result, progress: progress, thumbnail: thumb, mismatchWarning: mismatchWarning)
     }
 
     func finalize() throws -> (ScrollPixelBuffer?, ScrollStitchProgress) {

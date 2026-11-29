@@ -37,6 +37,8 @@ import Testing
         let target = ScrollTargetStamp(targetID: UUID(), geometryRevision: 1, pixelWidth: 3, pixelHeight: 4)
         let sut = ScrollCaptureSession(driver: driver, waitForDeadline: { _ in await clock.wait() })
         var request = ScrollCaptureRequest(target: target); request.stitching.minimumOverlapRows = 2
+        #expect(request.maximumDurationNanoseconds == nil)
+        request.maximumDurationNanoseconds = 60_000_000_000
         var outcomes: [ScrollCaptureOutcome] = []
         try #require(sut.start(request) { outcomes.append($0) }); await settle()
         let calls = await driver.captureCount, deadlines = await clock.count
@@ -61,17 +63,18 @@ import Testing
         let scrolls = await driver.scrollCount; #expect(scrolls == 0)
     }
 
-    @Test func manualModeDoesNotInvokeDriverScrollAndStopsAfterIdleFollowingProgress() async throws {
+    @Test func manualModeDoesNotInvokeDriverScrollAndWaitsForExplicitFinishEvenAfterLongIdle() async throws {
         let driver = SequenceScrollDriver(frames: [
             try makePatternFrame(offset: 0),
             try makePatternFrame(offset: 10),
             try makePatternFrame(offset: 10),
-            try makePatternFrame(offset: 10)
-        ])
+            try makePatternFrame(offset: 90), // sudden fast jump (no overlap) is tolerated cleanly
+            try makePatternFrame(offset: 18)  // user scrolls back slightly -> resumes stitching
+        ], holdAfterExhausted: true)
         let clock = SyncTickBox()
         let sut = ScrollCaptureSession(
             driver: driver,
-            waitBetweenSteps: { _ in clock.advance(by: 1_000_000_000) },
+            waitBetweenSteps: { _ in clock.advance(by: 10_000_000_000) },
             nowNanoseconds: { clock.now() }
         )
         let target = ScrollTargetStamp(targetID: UUID(), geometryRevision: 1, pixelWidth: 16, pixelHeight: 30)
@@ -79,17 +82,57 @@ import Testing
         request.stitching.minimumOverlapRows = 8
         request.stitching.detectStickyBands = false
         request.stitching.ignoreHorizontalMargins = false
-        request.manualIdleTimeoutNanoseconds = 2_000_000_000
+
+        var outcomes: [ScrollCaptureOutcome] = []
+        try #require(sut.start(request) { outcomes.append($0) })
+        await waitUntil { sut.state.progress.capturedFrames >= 6 }
+        // Even after 60+ seconds of idle duplicate frames, manual mode remains open for the user.
+        #expect(sut.state.isBusy && outcomes.isEmpty)
+        let scrolls = await driver.scrollCount
+        #expect(scrolls == 0)
+
+        sut.finish()
+        await waitUntil { !sut.state.isBusy }
+        let outcome = try #require(outcomes.first)
+        #expect(outcome.reason == .userFinished)
+        #expect(outcome.image?.height == 48)
+    }
+
+    @Test func autoModeExtendsPauseForLazyLoadingBeforeStopping() async throws {
+        // Frames: initial (0), scroll (10), 4 lazy duplicates (10,10,10,10 -> 2.0s), lazy load arrives (20), then true bottom (20...).
+        let driver = SequenceScrollDriver(frames: [
+            try makePatternFrame(offset: 0),
+            try makePatternFrame(offset: 10),
+            try makePatternFrame(offset: 10),
+            try makePatternFrame(offset: 10),
+            try makePatternFrame(offset: 10),
+            try makePatternFrame(offset: 10),
+            try makePatternFrame(offset: 20),
+            try makePatternFrame(offset: 20)
+        ])
+        let clock = SyncTickBox()
+        let sut = ScrollCaptureSession(
+            driver: driver,
+            waitBetweenSteps: { ns in clock.advance(by: ns) },
+            nowNanoseconds: { clock.now() }
+        )
+        let target = ScrollTargetStamp(targetID: UUID(), geometryRevision: 1, pixelWidth: 16, pixelHeight: 30)
+        var request = ScrollCaptureRequest(target: target, mode: .auto)
+        request.stitching.minimumOverlapRows = 8
+        request.stitching.detectStickyBands = false
+        request.stitching.ignoreHorizontalMargins = false
+        request.duplicateLimit = 4
+        request.autoDuplicatePauseNanoseconds = 500_000_000
+        request.autoIdleTimeoutNanoseconds = 4_000_000_000
 
         var outcomes: [ScrollCaptureOutcome] = []
         try #require(sut.start(request) { outcomes.append($0) })
         await waitUntil { !sut.state.isBusy }
-        #expect(!sut.state.isBusy)
+
         let outcome = try #require(outcomes.first)
         #expect(outcome.reason == .noProgress)
-        #expect(outcome.image?.height == 40)
-        let scrolls = await driver.scrollCount
-        #expect(scrolls == 0)
+        // Must have waited through the 2.0s pause and picked up offset=20 -> total height 50.
+        #expect(outcome.image?.height == 50)
     }
 
     @Test func finishRetainsStitchedImageWhileCancelDiscardsIt() async throws {

@@ -47,9 +47,9 @@ struct ScrollStitcher: Sendable {
         guard configuration.minimumOverlapRows > 0,
               configuration.fixedHeaderRows >= 0,
               configuration.fixedFooterRows >= 0,
-              configuration.maximumOutputHeight > 0,
-              configuration.maximumOutputPixels > 0,
-              configuration.maximumWorkingBytes > 0 else {
+              configuration.maximumOutputHeight.map({ $0 > 0 }) ?? true,
+              configuration.maximumOutputPixels.map({ $0 > 0 }) ?? true,
+              configuration.maximumWorkingBytes.map({ $0 > 0 }) ?? true else {
             throw ScrollStitchFailure.invalidConfiguration
         }
         self.configuration = configuration
@@ -141,13 +141,18 @@ struct ScrollStitcher: Sendable {
     func image() throws -> ScrollPixelBuffer? {
         guard firstFrame != nil else { return nil }
         let totalRows = totalOutputRows
-        guard totalRows > 0,
-              totalRows <= configuration.maximumOutputHeight,
-              Int64(frameWidth) * Int64(totalRows) <= Int64(configuration.maximumOutputPixels) else {
+        guard totalRows > 0, frameWidth <= (Int.max / 4) / totalRows else {
+            throw ScrollStitchFailure.outputLimit
+        }
+        if let maxH = configuration.maximumOutputHeight, totalRows > maxH {
+            throw ScrollStitchFailure.outputLimit
+        }
+        if let maxP = configuration.maximumOutputPixels, Int64(frameWidth) * Int64(totalRows) > Int64(maxP) {
             throw ScrollStitchFailure.outputLimit
         }
         let outputBytes = totalRows * rowBytes
-        guard estimatedBytes(includingAssemblyBytes: outputBytes) <= configuration.maximumWorkingBytes else {
+        if let maxBytes = configuration.maximumWorkingBytes,
+           estimatedBytes(includingAssemblyBytes: outputBytes) > maxBytes {
             throw ScrollStitchFailure.memoryLimit
         }
 
@@ -164,13 +169,29 @@ struct ScrollStitcher: Sendable {
         return try ScrollPixelBuffer(width: frameWidth, height: totalRows, rgba: assembled)
     }
 
-    /// Streams stored segments directly into a small thumbnail canvas without allocating the full stitched image.
-    func makePreviewThumbnail(maxWidth: Int = 240, maxHeight: Int = 1000) -> CGImage? {
+    /// Streams stored segments directly into a readable preview thumbnail without allocating the full stitched image.
+    /// For very tall captures, preserves full preview width and renders the active stitched end so content stays legible.
+    func makePreviewThumbnail(maxWidth: Int = 240, maxHeight: Int = 600) -> CGImage? {
         let totalRows = totalOutputRows
         guard frameWidth > 0, totalRows > 0, maxWidth > 0, maxHeight > 0 else { return nil }
-        let scale = min(1.0, min(Double(maxWidth) / Double(frameWidth), Double(maxHeight) / Double(totalRows)))
-        let thumbW = max(1, Int((Double(frameWidth) * scale).rounded()))
-        let thumbH = max(1, Int((Double(totalRows) * scale).rounded()))
+        let widthScale = min(1.0, Double(maxWidth) / Double(frameWidth))
+        let fullScaledHeight = Double(totalRows) * widthScale
+        let thumbW = max(1, Int((Double(frameWidth) * widthScale).rounded()))
+        let thumbH = max(1, min(maxHeight, Int(fullScaledHeight.rounded())))
+
+        // Show at least the latest visible portion if the full stitched height exceeds `maxHeight`.
+        let visibleSourceRows: Int
+        let sourceStartRow: Int
+        if fullScaledHeight <= Double(maxHeight) {
+            visibleSourceRows = totalRows
+            sourceStartRow = 0
+        } else {
+            visibleSourceRows = max(1, Int((Double(maxHeight) / widthScale).rounded()))
+            sourceStartRow = configuration.direction == .up ? 0 : max(0, totalRows - visibleSourceRows)
+        }
+        let sourceEndRow = min(totalRows, sourceStartRow + visibleSourceRows)
+        let displayedRows = max(1, sourceEndRow - sourceStartRow)
+
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
             data: nil,
@@ -194,32 +215,39 @@ struct ScrollStitcher: Sendable {
             segmentsToDraw.append((trailingStickyFooterRows, trailingStickyFooter))
         }
 
-        // CGContext user space has bottom-left origin; row 0 belongs at the visual top (`y = thumbH`).
-        var currentTopRow = 0
+        var segStartRow = 0
         for segment in segmentsToDraw {
-            guard segment.rows > 0,
-                  let provider = CGDataProvider(data: segment.data as CFData),
-                  let cgSlice = CGImage(
-                      width: frameWidth,
-                      height: segment.rows,
-                      bitsPerComponent: 8,
-                      bitsPerPixel: 32,
-                      bytesPerRow: rowBytes,
-                      space: colorSpace,
-                      bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                      provider: provider,
-                      decode: nil,
-                      shouldInterpolate: true,
-                      intent: .defaultIntent
-                  ) else {
-                currentTopRow += segment.rows
-                continue
+            let segEndRow = segStartRow + segment.rows
+            let overlapStart = max(segStartRow, sourceStartRow)
+            let overlapEnd = min(segEndRow, sourceEndRow)
+            if overlapEnd > overlapStart {
+                let sliceStart = overlapStart - segStartRow
+                let sliceCount = overlapEnd - overlapStart
+                let sliceData = (sliceStart == 0 && sliceCount == segment.rows)
+                    ? segment.data
+                    : segment.data.subdata(in: (sliceStart * rowBytes)..<((sliceStart + sliceCount) * rowBytes))
+                if let provider = CGDataProvider(data: sliceData as CFData),
+                   let cgSlice = CGImage(
+                       width: frameWidth,
+                       height: sliceCount,
+                       bitsPerComponent: 8,
+                       bitsPerPixel: 32,
+                       bytesPerRow: rowBytes,
+                       space: colorSpace,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                       provider: provider,
+                       decode: nil,
+                       shouldInterpolate: true,
+                       intent: .defaultIntent
+                   ) {
+                    let relStart = overlapStart - sourceStartRow
+                    let topY = Double(thumbH) * (1.0 - Double(relStart) / Double(displayedRows))
+                    let bottomY = Double(thumbH) * (1.0 - Double(relStart + sliceCount) / Double(displayedRows))
+                    let drawRect = CGRect(x: 0, y: bottomY, width: Double(thumbW), height: max(0.5, topY - bottomY))
+                    context.draw(cgSlice, in: drawRect)
+                }
             }
-            let topY = Double(thumbH) * (1.0 - Double(currentTopRow) / Double(totalRows))
-            let bottomY = Double(thumbH) * (1.0 - Double(currentTopRow + segment.rows) / Double(totalRows))
-            let drawRect = CGRect(x: 0, y: bottomY, width: Double(thumbW), height: max(0.5, topY - bottomY))
-            context.draw(cgSlice, in: drawRect)
-            currentTopRow += segment.rows
+            segStartRow = segEndRow
         }
         return context.makeImage()
     }
@@ -228,12 +256,16 @@ struct ScrollStitcher: Sendable {
 
     private mutating func acceptFirstFrame(_ frame: ScrollPixelBuffer) throws -> ScrollAppendResult {
         let fixedSum = configuration.fixedHeaderRows + configuration.fixedFooterRows
-        guard fixedSum < frame.height - configuration.minimumOverlapRows,
-              frame.height <= configuration.maximumOutputHeight,
-              Int64(frame.width) * Int64(frame.height) <= Int64(configuration.maximumOutputPixels) else {
+        guard fixedSum < frame.height - configuration.minimumOverlapRows else {
             throw ScrollStitchFailure.invalidConfiguration
         }
-        guard frame.rgba.count <= configuration.maximumWorkingBytes else {
+        if let maxH = configuration.maximumOutputHeight, frame.height > maxH {
+            throw ScrollStitchFailure.invalidConfiguration
+        }
+        if let maxP = configuration.maximumOutputPixels, Int64(frame.width) * Int64(frame.height) > Int64(maxP) {
+            throw ScrollStitchFailure.invalidConfiguration
+        }
+        if let maxBytes = configuration.maximumWorkingBytes, frame.rgba.count > maxBytes {
             throw ScrollStitchFailure.memoryLimit
         }
 
@@ -953,12 +985,17 @@ struct ScrollStitcher: Sendable {
 
     private func checkBudgetsForAdding(newRows: Int) throws {
         let projectedHeight = totalOutputRows + newRows
-        guard projectedHeight <= configuration.maximumOutputHeight,
-              Int64(frameWidth) * Int64(projectedHeight) <= Int64(configuration.maximumOutputPixels) else {
+        guard projectedHeight > 0, frameWidth <= (Int.max / 4) / projectedHeight else {
             throw ScrollStitchFailure.outputLimit
         }
-        let projectedBytes = estimatedBytes(includingAssemblyBytes: newRows * rowBytes)
-        guard projectedBytes <= configuration.maximumWorkingBytes else {
+        if let maxH = configuration.maximumOutputHeight, projectedHeight > maxH {
+            throw ScrollStitchFailure.outputLimit
+        }
+        if let maxP = configuration.maximumOutputPixels, Int64(frameWidth) * Int64(projectedHeight) > Int64(maxP) {
+            throw ScrollStitchFailure.outputLimit
+        }
+        if let maxBytes = configuration.maximumWorkingBytes,
+           estimatedBytes(includingAssemblyBytes: newRows * rowBytes) > maxBytes {
             throw ScrollStitchFailure.memoryLimit
         }
     }

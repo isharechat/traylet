@@ -17,7 +17,7 @@ import UniformTypeIdentifiers
         guard let destination = CGImageDestinationCreateWithData(data,UTType.png.identifier as CFString,1,nil) else { throw FeatureIssue.unavailable("无法编码截图。") }
         CGImageDestinationAddImage(destination,result,nil)
         guard CGImageDestinationFinalize(destination) else { throw FeatureIssue.unavailable("无法编码截图。") }
-        return try RasterImage(pngData:data as Data)
+        return try RasterImage(pngData:data as Data, allowUnboundedSize: true)
     }
     /// Crops the selection from an already decoded screenshot and draws the marks; no PNG round trip.
     static func compose(_ cgImage: CGImage, document: EditingDocument, preview: EditingMark? = nil, precomputedBlur: CGImage? = nil) throws -> CGImage {

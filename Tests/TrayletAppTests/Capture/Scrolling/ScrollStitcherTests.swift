@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import TrayletApp
@@ -250,9 +251,30 @@ struct ScrollStitcherTests {
         #expect(try sut.append(crop(full, 20..<120)) == .duplicate)
         // Normal downward step succeeds afterward.
         #expect(try sut.append(crop(full, 60..<160)) == .accepted(newRows: 30, overlapRows: 70))
-        // Exceeding maximumOutputHeight throws outputLimit.
+        // Exceeding maximumOutputHeight throws outputLimit when an explicit limit is configured.
         #expect(throws: ScrollStitchFailure.outputLimit) {
             _ = try sut.append(crop(full, 100..<200))
         }
+    }
+
+    @Test func defaultUnboundedConfigurationAllowsOversizedRasterEncodingAndTallThumbnails() throws {
+        let defaults = ScrollStitchConfiguration()
+        #expect(defaults.maximumOutputHeight == nil)
+        #expect(defaults.maximumOutputPixels == nil)
+        #expect(defaults.maximumWorkingBytes == nil)
+
+        // Verify > 64MP dimensions (1000 x 65,000 = 65MP) pass both ScrollPixelBuffer and unbounded RasterImage encoding.
+        let wide = 1000
+        let tall = 65_000
+        let buffer = try ScrollPixelBuffer(width: wide, height: tall, rgba: Data(repeating: 255, count: wide * tall * 4))
+        let cgImage = try #require(buffer.makeCGImage())
+        let encoded = try EditingRenderer.encode(cgImage)
+        #expect(encoded.width == wide && encoded.height == tall)
+
+        var stitcher = try ScrollStitcher(configuration: defaults)
+        let frame = try texturedPage(width: 100, rows: 1200)
+        _ = try stitcher.append(frame)
+        let thumb = try #require(stitcher.makePreviewThumbnail(maxWidth: 100, maxHeight: 200))
+        #expect(thumb.width == 100 && thumb.height == 200)
     }
 }

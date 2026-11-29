@@ -7,8 +7,9 @@ public struct RasterImage: Equatable, Sendable {
     public let width: Int
     public let height: Int
 
-    public init(pngData: Data) throws {
-        guard !pngData.isEmpty, pngData.count <= 128 * 1_024 * 1_024,
+    public init(pngData: Data, allowUnboundedSize: Bool = false) throws {
+        let maxDataBytes = allowUnboundedSize ? Int.max : 128 * 1_024 * 1_024
+        guard !pngData.isEmpty, pngData.count <= maxDataBytes,
               pngData.prefix(8) == Data([137, 80, 78, 71, 13, 10, 26, 10]),
               let source = CGImageSourceCreateWithData(pngData as CFData,
                 [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -16,7 +17,8 @@ public struct RasterImage: Equatable, Sendable {
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
-              width > 0, height > 0, width <= 64_000_000 / height else {
+              width > 0, height > 0,
+              width <= (allowUnboundedSize ? (Int.max / 4) : 64_000_000) / height else {
             throw FeatureIssue.invalidInput("图片无效或超过安全尺寸。")
         }
         self.pngData = pngData

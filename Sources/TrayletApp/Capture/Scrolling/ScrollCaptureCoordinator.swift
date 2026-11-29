@@ -115,7 +115,7 @@ struct ScrollCaptureResult: @unchecked Sendable {
 
         let pixelWidth = Int((selectionAppKit.width * targetScale).rounded())
         let pixelHeight = Int((selectionAppKit.height * targetScale).rounded())
-        guard pixelWidth >= 64, pixelHeight >= 64, pixelWidth <= 64_000_000 / pixelHeight else {
+        guard pixelWidth >= 64, pixelHeight >= 64, pixelWidth <= (Int.max / 4) / pixelHeight else {
             overlay.showNote(L("请框选更大的滚动区域（至少 64×64 pt）。"))
             return
         }
@@ -136,6 +136,12 @@ struct ScrollCaptureResult: @unchecked Sendable {
 
         var request = ScrollCaptureRequest(target: stamp, mode: choice.captureMode, stitching: stitchConfig)
         request.intervalNanoseconds = choice.captureMode == .manual ? 55_000_000 : 140_000_000
+        if choice.captureMode == .auto {
+            // Extend pause & idle tolerance so lazy-loaded content can finish rendering before stopping.
+            request.duplicateLimit = 8
+            request.autoDuplicatePauseNanoseconds = 400_000_000
+            request.autoIdleTimeoutNanoseconds = 4_000_000_000
+        }
 
         let driver = driverFactory()
         let session = ScrollCaptureSession(driver: driver)
@@ -151,6 +157,8 @@ struct ScrollCaptureResult: @unchecked Sendable {
                     width: s.width > 0 ? s.width : pixelWidth,
                     height: s.height > 0 ? s.height : pixelHeight,
                     frames: state.progress.capturedFrames,
+                    waitingForLazyLoad: choice.captureMode == .auto && state.progress.consecutiveDuplicates >= 2,
+                    manualMismatchWarning: session.manualMismatchWarning,
                     thumbnail: session.previewThumbnail
                 )
             }
@@ -165,6 +173,8 @@ struct ScrollCaptureResult: @unchecked Sendable {
                     width: s.width > 0 ? s.width : pixelWidth,
                     height: s.height > 0 ? s.height : pixelHeight,
                     frames: session.state.progress.capturedFrames,
+                    waitingForLazyLoad: choice.captureMode == .auto && session.state.progress.consecutiveDuplicates >= 2,
+                    manualMismatchWarning: session.manualMismatchWarning,
                     thumbnail: thumb
                 )
             }

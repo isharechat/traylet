@@ -98,12 +98,15 @@ import SwiftUI
         holdingSpace = false; drag = nil; preview = nil; previewDamage = .null; pointer = nil; lastGesturePoint = nil
         needsDisplay = true; needsLayout = true
     }
+    private var tallMinimumScale: CGFloat {
+        guard scrollableTallMode else { return 0.25 }
+        return max(0.001, min(0.04, 240 / max(1, session.document.canvas.height)))
+    }
     private func fitSelection() {
         guard drag == nil, finishText(), let selection = session.document.selection else { return }
         // Reserve room for the fixed-size controls below the fitted selection.
         let available = CGRect(x:24, y:24, width:max(1,bounds.width-48), height:max(1,bounds.height-128))
-        let minimumScale: CGFloat = scrollableTallMode ? 0.04 : 0.25
-        session.viewport.fit(selection, in:available, canvas:session.document.canvas, minimumScale:minimumScale)
+        session.viewport.fit(selection, in:available, canvas:session.document.canvas, minimumScale:tallMinimumScale)
         needsDisplay = true; needsLayout = true
     }
     private func resetView() {
@@ -483,7 +486,7 @@ import SwiftUI
             let rawDelta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 10
             guard abs(rawDelta) > 0.01 else { return }
             let factor = pow(1.015, rawDelta)
-            session.viewport.zoom(by:factor, around:viewPoint, in:bounds, canvas:session.document.canvas, minimumScale:scrollableTallMode ? 0.04 : 0.25)
+            session.viewport.zoom(by:factor, around:viewPoint, in:bounds, canvas:session.document.canvas, minimumScale:tallMinimumScale)
         } else {
             let stepFactor: CGFloat = event.hasPreciseScrollingDeltas ? 1 : 14
             let dx = event.scrollingDeltaX * stepFactor
@@ -497,7 +500,7 @@ import SwiftUI
         guard drag == nil, editor == nil else { super.magnify(with:event); return }
         let viewPoint = convert(event.locationInWindow,from:nil)
         let factor = max(0.5, min(2.0, 1 + event.magnification))
-        session.viewport.zoom(by:factor, around:viewPoint, in:bounds, canvas:session.document.canvas, minimumScale:scrollableTallMode ? 0.04 : 0.25)
+        session.viewport.zoom(by:factor, around:viewPoint, in:bounds, canvas:session.document.canvas, minimumScale:tallMinimumScale)
         needsDisplay = true; needsLayout = true
     }
     override func mouseMoved(with event:NSEvent) {

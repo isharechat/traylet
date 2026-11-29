@@ -28,6 +28,8 @@ enum ScrollModeChoice: String, CaseIterable, Identifiable, Equatable {
     @Published var accessibilityGranted: Bool = AccessibilitySelectedText.isTrusted
     @Published var statusNote: String = ""
     @Published var isCapturing: Bool = false
+    @Published var waitingForLazyLoad: Bool = false
+    @Published var manualMismatchWarning: Bool = false
     @Published var pixelWidth: Int = 0
     @Published var pixelHeight: Int = 0
     @Published var capturedFrames: Int = 0
@@ -99,6 +101,8 @@ enum ScrollHUDLayout {
         model.accessibilityGranted = AccessibilitySelectedText.isTrusted
         model.statusNote = ""
         model.isCapturing = false
+        model.waitingForLazyLoad = false
+        model.manualMismatchWarning = false
         model.pixelWidth = 0
         model.pixelHeight = 0
         model.capturedFrames = 0
@@ -183,10 +187,12 @@ enum ScrollHUDLayout {
         return hudPanel.frame.contains(screenPoint)
     }
 
-    func updateProgress(width: Int, height: Int, frames: Int, thumbnail: CGImage?) {
+    func updateProgress(width: Int, height: Int, frames: Int, waitingForLazyLoad: Bool, manualMismatchWarning: Bool = false, thumbnail: CGImage?) {
         model.pixelWidth = width
         model.pixelHeight = height
         model.capturedFrames = frames
+        model.waitingForLazyLoad = waitingForLazyLoad
+        model.manualMismatchWarning = manualMismatchWarning
         if let thumbnail { model.previewThumbnail = thumbnail }
     }
 
@@ -711,10 +717,16 @@ private struct ScrollProgressHUDView: View {
     private var english: Bool { localization.english }
 
     private var statusTitle: String {
+        if model.manualMismatchWarning {
+            return L("滚动过快，请略微回调以衔接")
+        }
+        if model.waitingForLazyLoad {
+            return L("等待页面加载…")
+        }
         switch model.choice {
-        case .autoDown: L("自动向下滚动…")
-        case .autoUp: L("自动向上滚动…")
-        case .manual: L("请匀速滚动目标区域")
+        case .autoDown: return L("自动向下滚动…")
+        case .autoUp: return L("自动向上滚动…")
+        case .manual: return L("手动滚动中 · 点击完成结束")
         }
     }
 
@@ -755,7 +767,7 @@ private struct ScrollProgressHUDView: View {
                 }
                 Text(statusTitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(model.manualMismatchWarning ? .orange : .secondary)
                     .lineLimit(1)
             }
 

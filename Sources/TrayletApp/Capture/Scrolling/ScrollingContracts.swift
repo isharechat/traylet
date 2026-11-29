@@ -11,7 +11,7 @@ struct ScrollPixelBuffer: Equatable, Sendable {
     var rowBytes: Int { width * 4 }
 
     init(width: Int, height: Int, rgba: Data) throws {
-        guard width > 0, height > 0, width <= 64_000_000 / height,
+        guard width > 0, height > 0, width <= (Int.max / 4) / height,
               rgba.count == width * height * 4 else { throw ScrollStitchFailure.invalidFrame }
         self.width = width
         self.height = height
@@ -35,27 +35,6 @@ struct ScrollPixelBuffer: Equatable, Sendable {
             intent: .defaultIntent
         )
     }
-
-    func makeThumbnailCGImage(maxWidth: Int = 240, maxHeight: Int = 1200) -> CGImage? {
-        guard let source = makeCGImage(), maxWidth > 0, maxHeight > 0 else { return nil }
-        let scale = min(1.0, min(Double(maxWidth) / Double(width), Double(maxHeight) / Double(height)))
-        let targetW = max(1, Int((Double(width) * scale).rounded()))
-        let targetH = max(1, Int((Double(height) * scale).rounded()))
-        if targetW == width && targetH == height { return source }
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-        guard let context = CGContext(
-            data: nil,
-            width: targetW,
-            height: targetH,
-            bitsPerComponent: 8,
-            bytesPerRow: 0,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return source }
-        context.interpolationQuality = .medium
-        context.draw(source, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
-        return context.makeImage()
-    }
 }
 
 enum ScrollDirection: String, Equatable, Sendable {
@@ -76,10 +55,10 @@ struct ScrollStitchConfiguration: Equatable, Sendable {
     var detectStickyBands = true
     /// Ignores left/right scrollbar margins during overlap search when frame width is wide enough.
     var ignoreHorizontalMargins = true
-    var maximumOutputHeight = 24_000
-    var maximumOutputPixels = 48_000_000
-    /// Application-owned pixel buffers, matching scratch and assembly headroom; not total process RSS.
-    var maximumWorkingBytes = 256 * 1_024 * 1_024
+    /// Optional caps; `nil` means no size, pixel, or memory cap is enforced.
+    var maximumOutputHeight: Int? = nil
+    var maximumOutputPixels: Int? = nil
+    var maximumWorkingBytes: Int? = nil
 }
 
 enum ScrollStitchFailure: Error, Equatable, Sendable {

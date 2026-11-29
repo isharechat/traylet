@@ -1811,7 +1811,9 @@ document.getElementById('btn-demo-dialog').onclick=openSaveDialog;
       $('sc-start').onclick=()=>window._setEditorDemoMode('scroll-live');
       $('sc-cancel').onclick=()=>window._setEditorDemoMode('region');
     }else if(edMode==='scroll-live'){
-      edHint.textContent='滚动采集中：选区内部透明穿透，仅外沿高亮描边；右侧 HUD 实时展示拼接缩略图、累计像素与完成按钮';
+      edHint.textContent=scrollDir==='manual'
+        ?'手动滚动中：开始与结束完全由用户手工控制（停顿不自动退出），图片大小不做限制；点击「完成」或按 ↩ 进入长图编辑'
+        :'自动滚动中：选区透明穿透，遇懒加载页面将自动延长停顿检测时长；图片大小不做限制，右侧 HUD 实时展示拼接进度';
       scrollHeight=2480;
       edScroll.innerHTML=`
         <div class="scroll-shot">
@@ -1822,7 +1824,7 @@ document.getElementById('btn-demo-dialog').onclick=openSaveDialog;
           <div class="scroll-live-box"></div>
           <div class="scroll-hud ed-glass">
             <div class="scroll-hud-thumb" id="sc-thumbs"><i></i><i></i><i></i><i></i></div>
-            <div class="scroll-hud-meta"><span>1080 × <b id="sc-h">2480</b></span><span class="pill acc">${scrollDir==='manual'?'手动':'自动'}</span></div>
+            <div class="scroll-hud-meta"><span>1080 × <b id="sc-h">2480</b></span><span class="pill acc">${scrollDir==='manual'?'手动 · 手控结束':'自动 · 懒加载延停'}</span></div>
             <div class="scroll-hud-actions">
               <button class="cta-pill" id="sc-done" style="flex:1">完成 ↩</button>
               <button class="nb ico close" id="sc-abort" title="取消 Esc">${svg('close',13)}</button>
