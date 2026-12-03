@@ -3,7 +3,7 @@ import SwiftUI
 import Combine
 import TrayletCore
 
-@MainActor final class AppCoordinator: NSObject, NSMenuDelegate {
+@MainActor final class AppCoordinator: NSObject {
     let preferences: PreferencesStore
     let shortcuts: ShortcutManager
     let translation: TranslationController
@@ -105,6 +105,7 @@ import TrayletCore
             status: permissionStatus,
             present: { [weak self] losses in self?.presentPermissionRecovery(losses: losses) })
         shortcuts.onInvoke = { [weak self] in self?.invoke($0) }
+        regularWindows.onPolicyChange = { [weak self] _ in self?.editor.restoreFloatingPanels() }
         translation.onOpenSettings = { [weak self] pair in self?.settings.present(section: .translation, languagePackPair: pair) }
         editor.onComplete = { [weak self] in
             guard let self, !self.terminating else { return }
@@ -161,7 +162,7 @@ import TrayletCore
         NSApp.applicationIconImage = Brand.icon
         item.button?.image = Brand.mark()
         item.button?.image?.isTemplate = true; item.button?.toolTip = "Traylet"
-        statusItem = item; refreshMenu(); refreshApplicationMenu()
+        statusItem = item; refreshMenu()
         do { try shortcuts.start() }
         catch { showProblem((error as? FeatureIssue)?.localizedDescription ?? "全局快捷键未就绪，请从菜单栏打开设置。") }
         if !preferences.value.hasCompletedWelcome {
@@ -176,52 +177,42 @@ import TrayletCore
         guard let statusItem else { return }
         let current = value ?? preferences.value
         let menu = MenuFactory.make(bindings: current.shortcuts, english: english, target: self, action: #selector(menuAction(_:)))
-        menu.delegate = self; statusItem.menu = menu
+        statusItem.menu = menu
         refreshApplicationMenu()
     }
     private func refreshApplicationMenu() {
         let bar = NSMenu()
+        func addItem(to menu: NSMenu, title: String, action: Selector, key: String = "", modifiers: NSEvent.ModifierFlags = [.command], target: AnyObject? = nil, representedObject: Any? = nil) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            if !key.isEmpty { item.keyEquivalentModifierMask = modifiers }
+            item.target = target; item.representedObject = representedObject
+            menu.addItem(item)
+        }
+
         let application = NSMenuItem(); bar.addItem(application)
         let submenu = NSMenu(title: "Traylet"); application.submenu = submenu
-        let settingsItem = NSMenuItem(title: L("设置"), action: #selector(menuAction(_:)), keyEquivalent: ",")
-        settingsItem.keyEquivalentModifierMask = [.command]; settingsItem.target = self; settingsItem.representedObject = "settings"
-        submenu.addItem(settingsItem)
+        addItem(to: submenu, title: L("设置"), action: #selector(menuAction(_:)), key: ",", target: self, representedObject: "settings")
         submenu.addItem(.separator())
-        let hideItem = NSMenuItem(title: L("隐藏 Traylet"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        hideItem.keyEquivalentModifierMask = [.command]; hideItem.target = NSApp
-        submenu.addItem(hideItem)
-        let hideOthersItem = NSMenuItem(title: L("隐藏其他"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
-        hideOthersItem.keyEquivalentModifierMask = [.command, .option]; hideOthersItem.target = NSApp
-        submenu.addItem(hideOthersItem)
-        let showAllItem = NSMenuItem(title: L("全部显示"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
-        showAllItem.target = NSApp
-        submenu.addItem(showAllItem)
+        addItem(to: submenu, title: L("隐藏 Traylet"), action: #selector(NSApplication.hide(_:)), key: "h", target: NSApp)
+        addItem(to: submenu, title: L("隐藏其他"), action: #selector(NSApplication.hideOtherApplications(_:)), key: "h", modifiers: [.command, .option], target: NSApp)
+        addItem(to: submenu, title: L("全部显示"), action: #selector(NSApplication.unhideAllApplications(_:)), target: NSApp)
         submenu.addItem(.separator())
-        let quitItem = NSMenuItem(title: L("退出 Traylet"), action: #selector(menuAction(_:)), keyEquivalent: "q")
-        quitItem.keyEquivalentModifierMask = [.command]; quitItem.target = self; quitItem.representedObject = "quit"
-        submenu.addItem(quitItem)
+        addItem(to: submenu, title: L("退出 Traylet"), action: #selector(menuAction(_:)), key: "q", target: self, representedObject: "quit")
 
         let editing = NSMenuItem(title: L("编辑"), action: nil, keyEquivalent: ""); bar.addItem(editing)
         let edit = NSMenu(title: editing.title); editing.submenu = edit
         for (title, selector, key) in [(L("撤销"), "undo:", "z"), (L("重做"), "redo:", "Z"),
                                      (L("剪切"), "cut:", "x"), (L("复制"), "copy:", "c"),
                                      (L("粘贴"), "paste:", "v"), (L("全选"), "selectAll:", "a")] {
-            let item = NSMenuItem(title: title, action: NSSelectorFromString(selector), keyEquivalent: key.lowercased())
-            item.keyEquivalentModifierMask = key == "Z" ? [.command, .shift] : [.command]; edit.addItem(item)
+            addItem(to: edit, title: title, action: NSSelectorFromString(selector), key: key.lowercased(), modifiers: key == "Z" ? [.command, .shift] : [.command])
         }
 
         let windowItem = NSMenuItem(title: L("窗口"), action: nil, keyEquivalent: ""); bar.addItem(windowItem)
         let windowMenu = NSMenu(title: windowItem.title); windowItem.submenu = windowMenu
-        let closeItem = NSMenuItem(title: L("关闭窗口"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
-        closeItem.keyEquivalentModifierMask = [.command]
-        windowMenu.addItem(closeItem)
-        let minimizeItem = NSMenuItem(title: L("最小化"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        minimizeItem.keyEquivalentModifierMask = [.command]
-        windowMenu.addItem(minimizeItem)
+        addItem(to: windowMenu, title: L("关闭窗口"), action: #selector(NSWindow.performClose(_:)), key: "w")
+        addItem(to: windowMenu, title: L("最小化"), action: #selector(NSWindow.performMiniaturize(_:)), key: "m")
         windowMenu.addItem(.separator())
-        let bringAllItem = NSMenuItem(title: L("前置全部窗口"), action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
-        bringAllItem.target = NSApp
-        windowMenu.addItem(bringAllItem)
+        addItem(to: windowMenu, title: L("前置全部窗口"), action: #selector(NSApplication.arrangeInFront(_:)), target: NSApp)
 
         NSApp.mainMenu = bar
         NSApp.windowsMenu = windowMenu
@@ -257,11 +248,23 @@ import TrayletCore
         case .regionCapture, .screenCapture, .captureTranslation, .ocr: startCapture(action)
         }
     }
-    private func startScrollingCapture() {
+    private func activeScreenForCapture() -> NSScreen? {
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main else {
-            showProblem("没有可用的屏幕。"); return
+            showProblem("没有可用的屏幕。"); return nil
         }
+        return screen
+    }
+    private func recordFocusBeforeCapture() {
         previousApp = NSWorkspace.shared.frontmostApplication; previousWindow = NSApp.keyWindow
+    }
+    private func handleCaptureFailure(_ error: Error, fallback: String) {
+        restoreFocus()
+        if case FeatureIssue.cancelled = error { return }
+        showProblem((error as? FeatureIssue)?.localizedDescription ?? fallback)
+    }
+    private func startScrollingCapture() {
+        guard let screen = activeScreenForCapture() else { return }
+        recordFocusBeforeCapture()
         _ = scrollCapture.begin(on: screen, previousApp: previousApp) { [weak self] result in
             guard let self, !self.terminating else { return }
             switch result {
@@ -272,16 +275,14 @@ import TrayletCore
                     self.showProblem("无法打开滚动截图编辑器，请重试。")
                 }
             case .failure(let error):
-                self.restoreFocus()
-                if case FeatureIssue.cancelled = error { return }
-                self.showProblem((error as? FeatureIssue)?.localizedDescription ?? "无法完成滚动截图，请检查权限并重试。")
+                self.handleCaptureFailure(error, fallback: "无法完成滚动截图，请检查权限并重试。")
             }
         }
     }
     private func startCapture(_ action: Action) {
-        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main,
-              let target = CaptureTarget(screen: screen) else { showProblem("没有可用的屏幕。"); return }
-        previousApp = NSWorkspace.shared.frontmostApplication; previousWindow = NSApp.keyWindow
+        guard let screen = activeScreenForCapture() else { return }
+        guard let target = CaptureTarget(screen: screen) else { showProblem("没有可用的屏幕。"); return }
+        recordFocusBeforeCapture()
         // Fast captures go straight to the editor; the progress panel only appears when capture is slow.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
             guard let self, !self.terminating, self.capture.isBusy, self.progress == nil else { return }
@@ -306,9 +307,7 @@ import TrayletCore
                     self.showProblem("无法截图，请检查屏幕录制权限并重试。")
                 }
             case .failure(let error):
-                self.restoreFocus()
-                if case FeatureIssue.cancelled = error { return }
-                self.showProblem((error as? FeatureIssue)?.localizedDescription ?? "无法截图，请检查屏幕录制权限并重试。")
+                self.handleCaptureFailure(error, fallback: "无法截图，请检查屏幕录制权限并重试。")
             }
         }
     }
@@ -331,32 +330,25 @@ import TrayletCore
         else if let previousApp, previousApp.processIdentifier != ProcessInfo.processInfo.processIdentifier { previousApp.activate() }
         previousApp = nil; previousWindow = nil
     }
-    func openPermissions() {
-        PermissionStatus.openScreenRecordingSettings()
+    private static func makeUtilityWindow(title: String, size: NSSize) -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+        window.title = title; window.isReleasedWhenClosed = false; window.hidesOnDeactivate = false; window.level = .normal; window.center()
+        return window
+    }
+    private static func setGlassContent(_ view: NSView, on window: NSWindow, backing: inout GlassWindowBacking?) {
+        if let backing { backing.replaceContent(view) } else { backing = GlassWindowBacking(window: window, content: view) }
     }
     private func presentPermissionRecovery(losses: PermissionLoss) {
-        if recoveryWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 320), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.hidesOnDeactivate = false
-            window.level = .normal
-            window.center()
-            recoveryWindow = window
-        }
-        recoveryWindow?.title = english ? "Permissions" : "权限"
+        let title = english ? "Permissions" : "权限"
+        let window = recoveryWindow ?? Self.makeUtilityWindow(title: title, size: NSSize(width: 480, height: 320))
+        recoveryWindow = window; window.title = title
         let hosting = NSHostingView(rootView: PermissionRecoveryView(
             status: permissionStatus,
             losses: losses,
             english: english,
             onLater: { [weak self] in self?.recoveryWindow?.close() }))
-        if let recoveryBacking {
-            recoveryBacking.replaceContent(hosting)
-        } else if let recoveryWindow {
-            recoveryBacking = GlassWindowBacking(window: recoveryWindow, content: hosting)
-        }
-        if let recoveryWindow {
-            regularWindows.present(recoveryWindow, kind: .permissionRecovery, show: presentRegularWindow)
-        }
+        Self.setGlassContent(hosting, on: window, backing: &recoveryBacking)
+        regularWindows.present(window, kind: .permissionRecovery, show: presentRegularWindow)
     }
     private func requestScreenRecording() {
         permissionStatus.requestScreenRecording()
@@ -381,11 +373,11 @@ import TrayletCore
         renderWelcome()
     }
     private func renderWelcome() {
+        guard let welcome else { return }
         let hosting = NSHostingView(rootView: WelcomeView(english: english, screenRecordingGranted: screenRecordingGranted,
             requestScreenRecording: { [weak self] in self?.requestScreenRecording() },
-            openPermissions: { [weak self] in self?.openPermissions() }, complete: { [weak self] in self?.completeWelcome() }))
-        guard let welcome else { return }
-        if let welcomeBacking { welcomeBacking.replaceContent(hosting) } else { welcomeBacking = GlassWindowBacking(window: welcome, content: hosting) }
+            openPermissions: { PermissionStatus.openScreenRecordingSettings() }, complete: { [weak self] in self?.completeWelcome() }))
+        Self.setGlassContent(hosting, on: welcome, backing: &welcomeBacking)
     }
     private func handleWelcomeClosed() {
         authorizationTimer?.invalidate()
@@ -393,13 +385,7 @@ import TrayletCore
     }
     private func showWelcome() {
         if welcome == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 480, height: 260), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
-            window.title = "Traylet"
-            window.isReleasedWhenClosed = false
-            window.hidesOnDeactivate = false
-            window.level = .normal
-            window.center()
-            welcome = window
+            welcome = Self.makeUtilityWindow(title: "Traylet", size: NSSize(width: 480, height: 260))
             screenRecordingGranted = CGPreflightScreenCaptureAccess()
             renderWelcome()
         }

@@ -184,13 +184,20 @@ enum SelectedTextAttributeResult {
         var owner: pid_t = 0
         guard AXUIElementGetPid(element, &owner) == .success, owner == application else { return nil }
         AXUIElementSetMessagingTimeout(element, 0.15)
-        func read(_ attribute: SelectedTextAttribute) -> SelectedTextAttributeResult {
-            guard !timedOut() else { return .unavailable }
-            var value: CFTypeRef?
-            let result = AXUIElementCopyAttributeValue(element, attribute.rawValue as CFString, &value)
+        func decodeText(_ result: AXError, _ value: CFTypeRef?) -> SelectedTextAttributeResult {
             if result == .attributeUnsupported { return .unsupported }
             guard result == .success, let string = Self.text(from: value) else { return .unavailable }
             return .value(string)
+        }
+        func read(_ attribute: SelectedTextAttribute) -> SelectedTextAttributeResult {
+            guard !timedOut() else { return .unavailable }
+            var value: CFTypeRef?
+            return decodeText(AXUIElementCopyAttributeValue(element, attribute.rawValue as CFString, &value), value)
+        }
+        func readParameterized(_ attribute: String, parameter: CFTypeRef) -> SelectedTextAttributeResult {
+            guard !timedOut() else { return .unavailable }
+            var value: CFTypeRef?
+            return decodeText(AXUIElementCopyParameterizedAttributeValue(element, attribute as CFString, parameter, &value), value)
         }
         func selectedRange() -> CFRange? {
             guard !timedOut() else { return nil }
@@ -202,14 +209,9 @@ enum SelectedTextAttributeResult {
             return range
         }
         func readString(for range: CFRange) -> SelectedTextAttributeResult {
-            guard !timedOut() else { return .unavailable }
             var range = range
             guard let parameter = withUnsafePointer(to: &range, { AXValueCreate(.cfRange, $0) }) else { return .unavailable }
-            var value: CFTypeRef?
-            let result = AXUIElementCopyParameterizedAttributeValue(element, kAXStringForRangeParameterizedAttribute as CFString, parameter, &value)
-            if result == .attributeUnsupported { return .unsupported }
-            guard result == .success, let string = Self.text(from: value) else { return .unavailable }
-            return .value(string)
+            return readParameterized(kAXStringForRangeParameterizedAttribute, parameter: parameter)
         }
         func selectedTextMarkerRange() -> CFTypeRef? {
             guard !timedOut() else { return nil }
@@ -219,12 +221,7 @@ enum SelectedTextAttributeResult {
             return value
         }
         func readString(forTextMarkerRange markerRange: CFTypeRef) -> SelectedTextAttributeResult {
-            guard !timedOut() else { return .unavailable }
-            var value: CFTypeRef?
-            let result = AXUIElementCopyParameterizedAttributeValue(element, kAXStringForTextMarkerRangeParameterizedAttribute as CFString, markerRange, &value)
-            if result == .attributeUnsupported { return .unsupported }
-            guard result == .success, let string = Self.text(from: value) else { return .unavailable }
-            return .value(string)
+            readParameterized(kAXStringForTextMarkerRangeParameterizedAttribute, parameter: markerRange)
         }
         return SelectedTextFocus(attribute: read, selectedText: {
             Self.selectedTextFallback(

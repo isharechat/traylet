@@ -3,7 +3,6 @@ set -euo pipefail
 cd "${0:A:h:h:h}"
 
 version=$(<VERSION)
-marketing_version="${version%%-beta.*}"
 build_number="${TRAYLET_BUILD_NUMBER:-$(<BUILD_NUMBER)}"
 if [[ ( "$version" != <->.<->.<-> && "$version" != <->.<->.<->-beta.<-> ) || "$build_number" != <-> ]]; then
   print -u2 "VERSION or build number is invalid"

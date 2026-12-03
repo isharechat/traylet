@@ -1,7 +1,6 @@
 import AppKit
 import Combine
 import ScreenCaptureKit
-import UniformTypeIdentifiers
 import TrayletCore
 
 struct CaptureTarget: Equatable, Sendable {

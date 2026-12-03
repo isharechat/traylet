@@ -16,28 +16,20 @@ struct UserPreferences: Codable, Equatable, Sendable {
     var includePreviewUpdates = true
     var skippedUpdateTag: String? = nil
 
-    init(
-        schemaVersion: Int = 2,
-        appearance: Appearance = .system,
-        language: Language = .system,
-        glassEnabled: Bool = true,
-        hasCompletedWelcome: Bool = false,
-        shortcuts: [ShortcutAssignment] = ShortcutAssignment.defaults,
-        autoCheckUpdates: Bool = true,
-        includePreviewUpdates: Bool = true,
-        skippedUpdateTag: String? = nil
-    ) {
-        self.schemaVersion = schemaVersion
-        self.appearance = appearance
-        self.language = language
-        self.glassEnabled = glassEnabled
-        self.hasCompletedWelcome = hasCompletedWelcome
-        self.shortcuts = shortcuts
-        self.autoCheckUpdates = autoCheckUpdates
-        self.includePreviewUpdates = includePreviewUpdates
-        self.skippedUpdateTag = skippedUpdateTag
+    private static func mergeMissingShortcuts(_ existing: [ShortcutAssignment]) -> [ShortcutAssignment] {
+        var merged = existing
+        var usedChords = Set(existing.compactMap(\.chord))
+        for action in Action.allCases where !merged.contains(where: { $0.action == action }) {
+            let defaultChord = ShortcutAssignment.defaults.first(where: { $0.action == action })?.chord
+            let assignedChord = defaultChord.flatMap { usedChords.contains($0) ? nil : $0 }
+            if let assignedChord { usedChords.insert(assignedChord) }
+            merged.append(.init(action: action, chord: assignedChord))
+        }
+        return merged
     }
+}
 
+extension UserPreferences {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
@@ -50,18 +42,6 @@ struct UserPreferences: Codable, Equatable, Sendable {
         autoCheckUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         includePreviewUpdates = try container.decodeIfPresent(Bool.self, forKey: .includePreviewUpdates) ?? true
         skippedUpdateTag = try container.decodeIfPresent(String.self, forKey: .skippedUpdateTag)
-    }
-
-    private static func mergeMissingShortcuts(_ existing: [ShortcutAssignment]) -> [ShortcutAssignment] {
-        var merged = existing
-        var usedChords = Set(existing.compactMap(\.chord))
-        for action in Action.allCases where !merged.contains(where: { $0.action == action }) {
-            let defaultChord = ShortcutAssignment.defaults.first(where: { $0.action == action })?.chord
-            let assignedChord = defaultChord.flatMap { usedChords.contains($0) ? nil : $0 }
-            if let assignedChord { usedChords.insert(assignedChord) }
-            merged.append(.init(action: action, chord: assignedChord))
-        }
-        return merged
     }
 }
 

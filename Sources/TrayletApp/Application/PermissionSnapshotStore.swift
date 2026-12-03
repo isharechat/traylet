@@ -1,5 +1,4 @@
 import Foundation
-import TrayletCore
 
 /// Persisted record of the last known permission state. It stores only two booleans;
 /// never any user content, and never data from a previous Traylet version.

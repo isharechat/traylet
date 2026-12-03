@@ -4,12 +4,8 @@ import SwiftUI
 /// Radii: `control` for rows and small buttons, `card` for grouped content, `panel` for large text panels.
 enum Design {
     enum Radius {
-        static let badge: CGFloat = 6
         static let control: CGFloat = 8
         static let card: CGFloat = 12
-        static let floating: CGFloat = 16
-        static let window: CGFloat = 16
-        static let panel: CGFloat = 18
     }
     /// Spacing steps (multiples of 4): xs 4, s 8, m 12, l 16, xl 24.
     enum Space {
@@ -26,7 +22,6 @@ enum Design {
         static let capsuleHeight: CGFloat = 32
         static let trafficLightsClearance: CGFloat = 78
         static let settingsSidebarWidth: CGFloat = 224
-        static let clipboardSidebarWidth: CGFloat = 300
         static let ocrSidebarWidth: CGFloat = 300
     }
     /// Low-contrast harmonious neutral surfaces used when Liquid Glass is turned off or reduced transparency is active.
@@ -70,6 +65,4 @@ enum Design {
     }
     /// Every round icon button in toolbars and text panels.
     static let iconButton: CGFloat = 28
-    /// Hairline used around cards; thicker with increased contrast.
-    static func stroke(increasedContrast: Bool) -> (opacity: Double, width: CGFloat) { increasedContrast ? (1, 1.5) : (0.5, 0.5) }
 }

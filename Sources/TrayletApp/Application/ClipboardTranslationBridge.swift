@@ -1,8 +1,5 @@
-import AppKit
-
 /// Explicit clipboard-to-feature routes (text translation, standalone OCR, and image screenshot translation).
 @MainActor final class ClipboardTranslationBridge {
-    private let clipboard: ClipboardFeature
     private let translation: TranslationController
     private let ocr: OCRController?
     private let canPresent: () -> Bool
@@ -12,7 +9,6 @@ import AppKit
         ocr: OCRController? = nil,
         canPresent: @escaping () -> Bool = { true }
     ) {
-        self.clipboard = clipboard
         self.translation = translation
         self.ocr = ocr
         self.canPresent = canPresent

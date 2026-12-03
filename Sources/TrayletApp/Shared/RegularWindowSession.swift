@@ -20,6 +20,7 @@ import AppKit
     private var presentationOrder: [Kind] = []
     private var terminating = false
     private(set) var currentPolicy: NSApplication.ActivationPolicy = .accessory
+    var onPolicyChange: (@MainActor (NSApplication.ActivationPolicy) -> Void)?
 
     private let applyPolicy: @MainActor (NSApplication.ActivationPolicy) -> Void
     private let isAppHidden: @MainActor () -> Bool
@@ -82,6 +83,7 @@ import AppKit
         if transitionedToRegular {
             currentPolicy = .regular
             applyPolicy(.regular)
+            onPolicyChange?(.regular)
         }
         show(window)
         if transitionedToRegular {
@@ -108,6 +110,7 @@ import AppKit
         if !terminating && openWindows.isEmpty && currentPolicy != .accessory {
             currentPolicy = .accessory
             applyPolicy(.accessory)
+            onPolicyChange?(.accessory)
         }
     }
 

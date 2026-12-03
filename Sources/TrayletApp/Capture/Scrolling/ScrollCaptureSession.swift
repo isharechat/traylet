@@ -116,11 +116,7 @@ struct ScrollCaptureState: Sendable {
                         return
                     }
                     self?.receivedFrame(id)
-                    let outcome = try await worker.append(
-                        sample.pixels,
-                        autoDetectDirection: request.mode == .manual,
-                        tolerateManualMismatch: request.mode == .manual
-                    )
+                    let outcome = try await worker.append(sample.pixels, isManual: request.mode == .manual)
                     guard self?.mayContinue(id) == true, !Task.isCancelled else { return }
                     let duplicates = self?.matched(
                         outcome.result,
@@ -290,53 +286,37 @@ private actor ScrollCaptureWorker {
         stitcher = try ScrollStitcher(configuration: configuration)
     }
 
-    func append(
-        _ image: ScrollPixelBuffer,
-        autoDetectDirection: Bool = false,
-        tolerateManualMismatch: Bool = false
-    ) throws -> ScrollWorkerAppendOutput {
+    func append(_ image: ScrollPixelBuffer, isManual: Bool = false) throws -> ScrollWorkerAppendOutput {
         try Task.checkCancellation()
         guard var currentStitcher = stitcher else { throw ScrollStitchFailure.invalidConfiguration }
 
         let result: ScrollAppendResult
         var mismatchWarning = false
-        if autoDetectDirection && currentStitcher.progress.acceptedFrames == 0 {
-            firstFrameForDirectionProbe = image
-            result = try currentStitcher.append(image)
-        } else if autoDetectDirection && currentStitcher.progress.acceptedFrames == 1, let first = firstFrameForDirectionProbe {
-            do {
+        do {
+            if isManual && currentStitcher.progress.acceptedFrames == 0 {
+                firstFrameForDirectionProbe = image
                 result = try currentStitcher.append(image)
-                if case .accepted = result {
-                    firstFrameForDirectionProbe = nil
-                }
-            } catch ScrollStitchFailure.noOverlap {
-                var reversedConfig = currentStitcher.configuration
-                reversedConfig.direction = currentStitcher.configuration.direction == .down ? .up : .down
-                var reversedStitcher = try ScrollStitcher(configuration: reversedConfig)
-                _ = try reversedStitcher.append(first)
+            } else if isManual && currentStitcher.progress.acceptedFrames == 1, let first = firstFrameForDirectionProbe {
                 do {
-                    let secondResult = try reversedStitcher.append(image)
+                    result = try currentStitcher.append(image)
+                    if case .accepted = result { firstFrameForDirectionProbe = nil }
+                } catch ScrollStitchFailure.noOverlap {
+                    var reversedConfig = currentStitcher.configuration
+                    reversedConfig.direction = currentStitcher.configuration.direction == .down ? .up : .down
+                    var reversedStitcher = try ScrollStitcher(configuration: reversedConfig)
+                    _ = try reversedStitcher.append(first)
+                    result = try reversedStitcher.append(image)
                     currentStitcher = reversedStitcher
                     firstFrameForDirectionProbe = nil
-                    result = secondResult
-                } catch ScrollStitchFailure.noOverlap where tolerateManualMismatch,
-                        ScrollStitchFailure.ambiguousOverlap where tolerateManualMismatch {
-                    result = .duplicate
-                    mismatchWarning = true
                 }
-            } catch ScrollStitchFailure.ambiguousOverlap where tolerateManualMismatch {
-                result = .duplicate
-                mismatchWarning = true
-            }
-        } else {
-            firstFrameForDirectionProbe = nil
-            do {
+            } else {
+                firstFrameForDirectionProbe = nil
                 result = try currentStitcher.append(image)
-            } catch ScrollStitchFailure.noOverlap where tolerateManualMismatch && currentStitcher.progress.acceptedFrames >= 1,
-                    ScrollStitchFailure.ambiguousOverlap where tolerateManualMismatch && currentStitcher.progress.acceptedFrames >= 1 {
-                result = .duplicate
-                mismatchWarning = true
             }
+        } catch ScrollStitchFailure.noOverlap where isManual && currentStitcher.progress.acceptedFrames >= 1,
+                ScrollStitchFailure.ambiguousOverlap where isManual && currentStitcher.progress.acceptedFrames >= 1 {
+            result = .duplicate
+            mismatchWarning = true
         }
 
         stitcher = currentStitcher

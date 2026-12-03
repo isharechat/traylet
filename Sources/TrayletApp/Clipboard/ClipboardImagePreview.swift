@@ -93,18 +93,13 @@ enum ClipboardImageZoom: Equatable, Sendable {
                     )
 
                 if hovering {
-                    HStack(spacing: 2) {
-                        WorkspaceIconButton(symbol: "eye", label: "预览", help: "预览图片", size: 22, iconSize: 11, action: onPreview)
-                        WorkspaceIconButton(
-                            symbol: entry.favorite ? "star.fill" : "star",
-                            label: entry.favorite ? "取消收藏" : "收藏",
-                            tint: entry.favorite ? .yellow : nil,
-                            size: 22,
-                            iconSize: 11,
-                            action: onToggleFavorite
-                        )
-                        CopyIconButton(label: "复制", size: 22, iconSize: 11, action: onCopy)
-                    }
+                    ClipboardEntryHoverActions(
+                        favorite: entry.favorite,
+                        favoriteOffTint: nil,
+                        onPreview: onPreview,
+                        onToggleFavorite: onToggleFavorite,
+                        onCopy: onCopy
+                    )
                     .padding(3)
                     .background(.regularMaterial, in: Capsule())
                     .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.5))
@@ -153,7 +148,7 @@ enum ClipboardImageZoom: Equatable, Sendable {
         .task(id: entry.id) {
             thumbnail = nil
             guard let data = entry.imageData else { return }
-            thumbnail = await ClipboardThumbnails.image(data, key: entry.digest, maxPixels: 400, size: nil)
+            thumbnail = await ClipboardThumbnails.image(data, key: entry.digest, maxPixels: 400)
         }
     }
 }
@@ -163,10 +158,6 @@ enum ClipboardImageZoom: Equatable, Sendable {
     @ObservedObject private var feature: ClipboardFeature
     @ObservedObject private var controller: ClipboardController
     @ObservedObject private var imageEditing: ClipboardImageEditing
-    @ObservedObject private var appearance = AppearanceState.shared
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.colorScheme) private var colorScheme
     let entry: ClipboardEntry
 
     @State private var image: NSImage?
@@ -181,8 +172,6 @@ enum ClipboardImageZoom: Equatable, Sendable {
         self.imageEditing = feature.imageEditing
         self.entry = entry
     }
-
-    private var usesGlass: Bool { appearance.glassActive && !reduceTransparency && contrast != .increased }
 
     private var naturalImageSize: CGSize {
         if let pixelSize, pixelSize.width > 0, pixelSize.height > 0 {
@@ -217,7 +206,6 @@ enum ClipboardImageZoom: Equatable, Sendable {
             ClipboardImagePanCanvas(
                 image: image,
                 imageSize: renderedImageSize,
-                canToggleZoom: image != nil,
                 resetToken: panResetToken,
                 onViewportChange: { viewportSize = $0 },
                 onDoubleTap: {
@@ -241,32 +229,22 @@ enum ClipboardImageZoom: Equatable, Sendable {
         .onExitCommand { feature.closeImagePreview() }
         .background {
             Group {
-                Button { feature.closeImagePreview() } label: { EmptyView() }
-                    .keyboardShortcut(.space, modifiers: [])
-                Button { feature.closeImagePreview() } label: { EmptyView() }
-                    .keyboardShortcut("y", modifiers: [.command])
-                Button { controller.copy(currentEntry.id) } label: { EmptyView() }
-                    .keyboardShortcut("c", modifiers: [.command, .shift])
-                Button { setZoom(zoom.zoomIn(currentFitScale: fitScale)) } label: { EmptyView() }
-                    .keyboardShortcut("=", modifiers: [.command])
-                Button { setZoom(zoom.zoomOut(currentFitScale: fitScale)) } label: { EmptyView() }
-                    .keyboardShortcut("-", modifiers: [.command])
-                Button { setZoom(.fit, resetPan: true) } label: { EmptyView() }
-                    .keyboardShortcut("0", modifiers: [.command])
-                Button { setZoom(.scale(1.0), resetPan: true) } label: { EmptyView() }
-                    .keyboardShortcut("1", modifiers: [.command])
+                HiddenShortcut(.space) { feature.closeImagePreview() }
+                HiddenShortcut("y", modifiers: .command) { feature.closeImagePreview() }
+                HiddenShortcut("c", modifiers: [.command, .shift]) { controller.copy(currentEntry.id) }
+                HiddenShortcut("=", modifiers: .command) { setZoom(zoom.zoomIn(currentFitScale: fitScale)) }
+                HiddenShortcut("-", modifiers: .command) { setZoom(zoom.zoomOut(currentFitScale: fitScale)) }
+                HiddenShortcut("0", modifiers: .command) { setZoom(.fit, resetPan: true) }
+                HiddenShortcut("1", modifiers: .command) { setZoom(.scale(1.0), resetPan: true) }
             }
-            .frame(width: 0, height: 0)
-            .opacity(0)
-            .accessibilityHidden(true)
         }
         .task(id: entry.id) {
             image = nil
             zoom = .fit
             panResetToken &+= 1
             guard let data = currentEntry.imageData else { pixelSize = nil; return }
-            pixelSize = ClipboardEntry.imagePixelSize(for: data)
-            image = await ClipboardThumbnails.fullImage(data, key: currentEntry.digest)
+            pixelSize = controller.display(currentEntry).imagePixelSize
+            image = await ClipboardThumbnails.image(data, key: currentEntry.digest, maxPixels: 4096)
         }
     }
 
@@ -304,42 +282,10 @@ enum ClipboardImageZoom: Equatable, Sendable {
         .padding(.trailing, 12)
         .frame(height: 36)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            if usesGlass {
-                Rectangle().fill(.bar)
-            } else {
-                Rectangle().fill(Design.SolidSurface.toolbar(for: colorScheme))
-            }
-        }
+        .mac27BarBackground()
         .overlay(alignment: .bottom) {
             Divider()
         }
-    }
-
-    private func previewMultiImageActionMenu(
-        symbol: String,
-        label: String,
-        help: String,
-        indices: [Int],
-        action: @escaping (Int) -> Void
-    ) -> some View {
-        Menu {
-            ForEach(Array(indices.enumerated()), id: \.element) { offset, index in
-                Button(String(format: L("图片 %d"), offset + 1)) { action(index) }
-            }
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .regular))
-                .frame(width: 22, height: 22)
-                .contentShape(Circle())
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .disabled(imageEditing.isPreparing)
-        .opacity(imageEditing.isPreparing ? 0.4 : 1)
-        .help(L(help))
-        .accessibilityLabel(L(label))
     }
 
     private func footer(entry: ClipboardEntry) -> some View {
@@ -383,47 +329,15 @@ enum ClipboardImageZoom: Equatable, Sendable {
                     .fixedSize()
             }
             Mac27GlassCapsule(spacing: 1, horizontalPadding: 3, height: 26) {
-                if indices.count == 1, let index = indices.first {
-                    WorkspaceIconButton(
-                        symbol: "text.viewfinder",
-                        label: "OCR 识别",
-                        help: "OCR 识别",
+                if !indices.isEmpty {
+                    ClipboardImageActionButtons(
+                        feature: feature,
+                        entryID: entry.id,
+                        indices: indices,
+                        disabled: imageEditing.isPreparing,
                         size: 22,
-                        iconSize: 11,
-                        disabled: imageEditing.isPreparing
-                    ) {
-                        feature.openOCRImage(entry.id, itemIndex: index)
-                    }
-                    WorkspaceIconButton(
-                        symbol: "character.bubble",
-                        label: "截图翻译",
-                        help: "截图翻译",
-                        size: 22,
-                        iconSize: 11,
-                        disabled: imageEditing.isPreparing
-                    ) {
-                        feature.recognizeImage(entry.id, itemIndex: index)
-                    }
-                    WorkspaceIconButton(
-                        symbol: "pencil",
-                        label: "编辑图片",
-                        help: "编辑副本，保留历史原件",
-                        size: 22,
-                        iconSize: 11,
-                        disabled: imageEditing.isPreparing
-                    ) {
-                        feature.editImage(entry.id, itemIndex: index)
-                    }
-                } else if !indices.isEmpty {
-                    previewMultiImageActionMenu(symbol: "text.viewfinder", label: "OCR 识别", help: "OCR 识别", indices: indices) { index in
-                        feature.openOCRImage(entry.id, itemIndex: index)
-                    }
-                    previewMultiImageActionMenu(symbol: "character.bubble", label: "截图翻译", help: "截图翻译", indices: indices) { index in
-                        feature.recognizeImage(entry.id, itemIndex: index)
-                    }
-                    previewMultiImageActionMenu(symbol: "pencil", label: "编辑图片", help: "编辑副本，保留历史原件", indices: indices) { index in
-                        feature.editImage(entry.id, itemIndex: index)
-                    }
+                        iconSize: 11
+                    )
                 }
                 WorkspaceIconButton(
                     symbol: entry.favorite ? "star.fill" : "star",
@@ -456,16 +370,87 @@ enum ClipboardImageZoom: Equatable, Sendable {
     }
 }
 
+/// Shared OCR / Screenshot Translate / Edit Image buttons for single-image and multi-image clipboard entries.
+struct ClipboardImageActionButtons: View {
+    let feature: ClipboardFeature
+    let entryID: UUID
+    let indices: [Int]
+    let disabled: Bool
+    var size: CGFloat = 24
+    var iconSize: CGFloat = 12
+
+    var body: some View {
+        actionButton(symbol: "text.viewfinder", label: "OCR 识别", help: "OCR 识别") { feature.openOCRImage(entryID, itemIndex: $0) }
+        actionButton(symbol: "character.bubble", label: "截图翻译", help: "截图翻译") { feature.recognizeImage(entryID, itemIndex: $0) }
+        actionButton(symbol: "pencil", label: "编辑图片", help: "编辑副本，保留历史原件") { feature.editImage(entryID, itemIndex: $0) }
+    }
+
+    @ViewBuilder private func actionButton(
+        symbol: String,
+        label: String,
+        help: String,
+        action: @escaping (Int) -> Void
+    ) -> some View {
+        if indices.count == 1, let index = indices.first {
+            WorkspaceIconButton(symbol: symbol, label: label, help: help, size: size, iconSize: iconSize, disabled: disabled) {
+                action(index)
+            }
+        } else {
+            Menu {
+                ForEach(Array(indices.enumerated()), id: \.element) { offset, index in
+                    Button(String(format: L("图片 %d"), offset + 1)) { action(index) }
+                }
+            } label: {
+                Image(systemName: symbol)
+                    .font(.system(size: iconSize, weight: .regular))
+                    .frame(width: size, height: size)
+                    .contentShape(Circle())
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .disabled(disabled)
+            .opacity(disabled ? 0.4 : 1)
+            .help(L(help))
+            .accessibilityLabel(L(label))
+        }
+    }
+}
+
+/// Shared hover action bar (optional preview, favorite, copy) for clipboard rows and image grid cards.
+struct ClipboardEntryHoverActions: View {
+    let favorite: Bool
+    let favoriteOffTint: Color?
+    let onPreview: (() -> Void)?
+    let onToggleFavorite: () -> Void
+    let onCopy: () -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            if let onPreview {
+                WorkspaceIconButton(symbol: "eye", label: "预览", help: "预览图片", size: 22, iconSize: 11, action: onPreview)
+            }
+            WorkspaceIconButton(
+                symbol: favorite ? "star.fill" : "star",
+                label: favorite ? "取消收藏" : "收藏",
+                tint: favorite ? .yellow : favoriteOffTint,
+                size: 22,
+                iconSize: 11,
+                action: onToggleFavorite
+            )
+            CopyIconButton(label: "复制", size: 22, iconSize: 11, action: onCopy)
+        }
+    }
+}
+
 /// GPU-backed pan/drag viewport isolated from header/footer metadata formatting so dragging runs at native frame rate.
 private struct ClipboardImagePanCanvas: View {
     let image: NSImage?
     let imageSize: CGSize
-    let canToggleZoom: Bool
     let resetToken: Int
     let onViewportChange: (CGSize) -> Void
     let onDoubleTap: () -> Void
 
-    @State private var viewportSize: CGSize = .zero
     @State private var committedOffset: CGSize = .zero
     @GestureState private var dragTranslation: CGSize = .zero
     @GestureState private var isDragging = false
@@ -494,7 +479,7 @@ private struct ClipboardImagePanCanvas: View {
                         )
                         .drawingGroup(opaque: false)
                         .offset(effectiveOffset)
-                        .modifier(GrabCursorModifier(dragging: isDragging))
+                        .pointerStyle(isDragging ? .grabActive : .grabIdle)
                 } else {
                     ProgressView()
                 }
@@ -523,16 +508,12 @@ private struct ClipboardImagePanCanvas: View {
                     }
             )
             .onTapGesture(count: 2) {
-                guard image != nil, canToggleZoom else { return }
+                guard image != nil else { return }
                 committedOffset = .zero
                 onDoubleTap()
             }
-            .onAppear {
-                viewportSize = geometry.size
-                onViewportChange(geometry.size)
-            }
+            .onAppear { onViewportChange(geometry.size) }
             .onChange(of: geometry.size) { _, newSize in
-                viewportSize = newSize
                 onViewportChange(newSize)
                 committedOffset = ClipboardImageZoom.clampedPanOffset(
                     proposed: committedOffset,
@@ -544,23 +525,12 @@ private struct ClipboardImagePanCanvas: View {
                 committedOffset = ClipboardImageZoom.clampedPanOffset(
                     proposed: committedOffset,
                     imageSize: newImageSize,
-                    viewportSize: viewportSize
+                    viewportSize: geometry.size
                 )
             }
             .onChange(of: resetToken) { _, _ in
                 committedOffset = .zero
             }
-        }
-    }
-}
-
-private struct GrabCursorModifier: ViewModifier {
-    let dragging: Bool
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(macOS 15, *) {
-            content.pointerStyle(dragging ? .grabActive : .grabIdle)
-        } else {
-            content
         }
     }
 }

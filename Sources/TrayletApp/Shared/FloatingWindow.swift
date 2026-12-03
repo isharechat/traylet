@@ -1,8 +1,33 @@
 import AppKit
+import SwiftUI
 
 /// Traylet windows are transient: once another window or app takes focus they hide.
 /// Sheets and modal panels (alerts, open/save panels) started from the window keep it visible.
 @MainActor enum FloatingWindow {
+    static func presentPanel(_ panel: NSPanel) {
+        panel.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    static func makePanel<Content: View>(
+        title: String,
+        size: NSSize,
+        minSize: NSSize? = nil,
+        delegate: any NSWindowDelegate,
+        rootView: Content,
+        canHide: @escaping @MainActor () -> Bool = { true },
+        onHide: @escaping @MainActor () -> Void
+    ) -> (panel: NSPanel, backing: GlassWindowBacking, dismissal: NSObjectProtocol) {
+        let panel = NSPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        panel.title = title
+        if let minSize { panel.minSize = minSize }
+        panel.isReleasedWhenClosed = false
+        panel.hidesOnDeactivate = false
+        let backing = GlassWindowBacking(window: panel, content: GlassWindowBacking.hostingView(rootView, fullBleed: true), fullBleedTitlebar: true)
+        panel.delegate = delegate
+        panel.center()
+        let dismissal = hideOnResignKey(panel, canHide: canHide, hide: onHide)
+        return (panel, backing, dismissal)
+    }
     static func shouldHide(_ window: NSWindow) -> Bool {
         window.isVisible && !window.isKeyWindow && window.attachedSheet == nil && NSApp.modalWindow == nil && !ownsKeyPopup(of: window)
     }

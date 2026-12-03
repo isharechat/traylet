@@ -62,13 +62,13 @@ def replace_installed(source, target=TARGET, backups=None, *, inventory, validat
     if target.is_symlink() or backups.is_symlink():
         raise RuntimeError('安装位置或备份位置是符号链接，未更改。')
     if target.exists():
-        if info(target).get('CFBundleIdentifier') != IDENTIFIER:
+        old = info(target)
+        if old.get('CFBundleIdentifier') != IDENTIFIER:
             raise RuntimeError('固定位置存在其他应用，未覆盖。')
         if same_bundle(source, target):
             validate(target)
             return {'status':'already_installed','target':str(target),'backup':None,'runningApps':apps,'mayLaunch':not apps}
-    if target.exists():
-        old = info(target); new = info(source)
+        new = info(source)
         def version_key(value):
             if not str(value).replace('.', '').isdigit(): raise RuntimeError('版本号无法安全比较，未更新。')
             return tuple(int(part) for part in str(value).split('.'))

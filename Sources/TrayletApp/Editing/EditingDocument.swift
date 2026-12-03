@@ -3,7 +3,15 @@ import CoreGraphics
 
 /// Coordinates are canvas points, top-left origin. Marks are relative to selection origin.
 struct EditingDocument {
-    enum Handle: CaseIterable { case northWest, north, northEast, east, southEast, south, southWest, west }
+    enum Handle: CaseIterable {
+        case northWest, north, northEast, east, southEast, south, southWest, west
+        static func points(for r: CGRect) -> [(Handle, CGPoint)] {
+            [(.northWest, CGPoint(x: r.minX, y: r.minY)), (.north, CGPoint(x: r.midX, y: r.minY)),
+             (.northEast, CGPoint(x: r.maxX, y: r.minY)), (.east, CGPoint(x: r.maxX, y: r.midY)),
+             (.southEast, CGPoint(x: r.maxX, y: r.maxY)), (.south, CGPoint(x: r.midX, y: r.maxY)),
+             (.southWest, CGPoint(x: r.minX, y: r.maxY)), (.west, CGPoint(x: r.minX, y: r.midY))]
+        }
+    }
     let canvas: CGSize
     let imageSize: CGSize
     private var selectionWasDragged = false
@@ -52,22 +60,11 @@ struct EditingDocument {
               totalCanvasDelta.width.isFinite, totalCanvasDelta.height.isFinite,
               valid(canvas),valid(imageSize), let first = edit.original.points.first else { return false }
         let box = edit.original.points.reduce(CGRect(origin:first,size:.zero)) { $0.union(CGRect(origin:$1,size:.zero)) }
+        let clampBox = (edit.original.tool == .text ? edit.visibleTextLine : nil) ?? box
         let sx = imageSize.width/canvas.width, sy = imageSize.height/canvas.height
-        if edit.original.tool == .text,
-           let line = edit.visibleTextLine {
-            // Keep one currently visible nonblank line available for picking. Already clipped text
-            // keeps its original zero-delta position; other tools retain their existing anchor bounds.
-            let visibleWidth = line.width, visibleHeight = line.height
-            let dx = max(ceil(stable(min(0,-line.maxX+visibleWidth)*sx)),
-                         min(floor(stable(max(0,crop.width-line.minX-visibleWidth)*sx)),stable(totalCanvasDelta.width*sx).rounded()))/sx
-            let dy = max(ceil(stable(min(0,-line.maxY+visibleHeight)*sy)),
-                         min(floor(stable(max(0,crop.height-line.minY-visibleHeight)*sy)),stable(totalCanvasDelta.height*sy).rounded()))/sy
-            var next = edit.original; next.points = next.points.map { CGPoint(x:$0.x+dx,y:$0.y+dy) }
-            return replacePreview(next,token:token)
-        }
-        // Preserve already clipped anchors at zero delta; do not silently pull existing objects into the crop.
-        let dx = max(ceil(stable(min(0,-box.minX)*sx)),min(floor(stable(max(0,crop.width-box.maxX)*sx)),stable(totalCanvasDelta.width*sx).rounded()))/sx
-        let dy = max(ceil(stable(min(0,-box.minY)*sy)),min(floor(stable(max(0,crop.height-box.maxY)*sy)),stable(totalCanvasDelta.height*sy).rounded()))/sy
+        // Preserve already clipped anchors at zero delta; keep one visible text line pickable for text marks.
+        let dx = max(ceil(stable(min(0,-clampBox.minX)*sx)),min(floor(stable(max(0,crop.width-clampBox.maxX)*sx)),stable(totalCanvasDelta.width*sx).rounded()))/sx
+        let dy = max(ceil(stable(min(0,-clampBox.minY)*sy)),min(floor(stable(max(0,crop.height-clampBox.maxY)*sy)),stable(totalCanvasDelta.height*sy).rounded()))/sy
         var next = edit.original; next.points = next.points.map { CGPoint(x:$0.x+dx,y:$0.y+dy) }
         return replacePreview(next,token:token)
     }
@@ -144,29 +141,24 @@ struct EditingDocument {
         history.append(.remove(mark,index)); future.removeAll(); selectMark(nil); renderVersion &+= 1
         return true
     }
-    mutating func undo() {
+    mutating func undo() { stepHistory(undoing: true) }
+    mutating func redo() { stepHistory(undoing: false) }
+    private mutating func stepHistory(undoing: Bool) {
         if hasObjectEdit { cancelObjectEdit(); return }
         objectContextRevision &+= 1
-        guard let edit = history.popLast() else { return }
-        invalidateBlur(for:edit)
+        guard let edit = undoing ? history.popLast() : future.popLast() else { return }
+        invalidateBlur(for: edit)
         switch edit {
-        case .insert(_,let index): marks.remove(at:index)
-        case .remove(let mark,let index): marks.insert(mark,at:index)
-        case .replace(let old,_,let index): marks[index] = old
+        case .insert(let mark, let index):
+            if undoing { marks.remove(at: index) } else { marks.insert(mark, at: index) }
+        case .remove(let mark, let index):
+            if undoing { marks.insert(mark, at: index) } else { marks.remove(at: index) }
+        case .replace(let old, let new, let index):
+            marks[index] = undoing ? old : new
         }
-        selectNumber(nil); future.append(edit); renderVersion &+= 1
-    }
-    mutating func redo() {
-        if hasObjectEdit { cancelObjectEdit(); return }
-        objectContextRevision &+= 1
-        guard let edit = future.popLast() else { return }
-        invalidateBlur(for:edit)
-        switch edit {
-        case .insert(let mark,let index): marks.insert(mark,at:index)
-        case .remove(_,let index): marks.remove(at:index)
-        case .replace(_,let new,let index): marks[index] = new
-        }
-        selectNumber(nil); history.append(edit); renderVersion &+= 1
+        selectNumber(nil)
+        if undoing { future.append(edit) } else { history.append(edit) }
+        renderVersion &+= 1
     }
     private mutating func invalidateBlur(for edit:Edit) {
         switch edit {

@@ -107,23 +107,8 @@ struct TranslationLanguagePackPair: Equatable, Sendable {
         case .success, .failure(.cancelled):
             return check()
         case .failure(let reason):
-            state = .failed(Self.failureMessage(reason))
+            state = .failed(reason.message(unavailable: "语言包下载未完成。请检查网络或系统设置后重试。"))
             return nil
-        }
-    }
-
-    private static func failureMessage(_ reason: TranslationSystemSessionFailure) -> String {
-        switch reason {
-        case .notInstalled:
-            return "系统未允许下载语言模型。请在“系统设置 → 通用 → 语言与地区”中下载所需语言后重试。"
-        case .unsupportedPairing:
-            return "系统不支持当前语言对，请更换原文或译文语言。"
-        case .unableToIdentifyLanguage:
-            return "无法识别原文语言，请选择明确的原文语言后重试。"
-        case .cancelled:
-            return "已取消。"
-        case .unavailable:
-            return "语言包下载未完成。请检查网络或系统设置后重试。"
         }
     }
 
@@ -149,57 +134,21 @@ struct TranslationLanguagePackStatusPresentation: Equatable {
     let inlineNotice: String?
 
     init(state: TranslationLanguagePackState) {
-        switch state {
-        case .unknown:
-            symbol = "questionmark.circle"
-            isSpinner = false
-            tint = .secondary
-            label = "检查状态"
-            helpText = "尚未检查，点击检查当前语言对状态"
-            inlineNotice = nil
-        case .checking:
-            symbol = nil
-            isSpinner = true
-            tint = .secondary
-            label = "正在检查…"
-            helpText = "正在检查…"
-            inlineNotice = nil
-        case .installed:
-            symbol = "checkmark.circle.fill"
-            isSpinner = false
-            tint = .green
-            label = "检查状态"
-            helpText = "已安装"
-            inlineNotice = nil
-        case .downloadable:
-            symbol = "arrow.down.circle.fill"
-            isSpinner = false
-            tint = .orange
-            label = "检查状态"
-            helpText = "可下载"
-            inlineNotice = nil
-        case .unsupported:
-            symbol = "xmark.circle.fill"
-            isSpinner = false
-            tint = .red
-            label = "检查状态"
-            helpText = "当前语言对不受支持"
-            inlineNotice = "当前语言对不受支持"
-        case .preparing:
-            symbol = nil
-            isSpinner = true
-            tint = .secondary
-            label = "检查状态"
-            helpText = "正在下载…"
-            inlineNotice = nil
-        case .failed(let message):
-            symbol = "exclamationmark.triangle.fill"
-            isSpinner = false
-            tint = .red
-            label = "检查状态"
-            helpText = message
-            inlineNotice = message
+        let spec: (symbol: String?, tint: Color, help: String, notice: String?) = switch state {
+        case .unknown: ("questionmark.circle", .secondary, "尚未检查，点击检查当前语言对状态", nil)
+        case .checking: (nil, .secondary, "正在检查…", nil)
+        case .installed: ("checkmark.circle.fill", .green, "已安装", nil)
+        case .downloadable: ("arrow.down.circle.fill", .orange, "可下载", nil)
+        case .unsupported: ("xmark.circle.fill", .red, "当前语言对不受支持", "当前语言对不受支持")
+        case .preparing: (nil, .secondary, "正在下载…", nil)
+        case .failed(let message): ("exclamationmark.triangle.fill", .red, message, message)
         }
+        symbol = spec.symbol
+        isSpinner = spec.symbol == nil
+        tint = spec.tint
+        label = state == .checking ? "正在检查…" : "检查状态"
+        helpText = spec.help
+        inlineNotice = spec.notice
     }
 }
 
@@ -291,21 +240,11 @@ struct TranslationLanguagePackHost: View {
 
     private nonisolated static func action(finished: @escaping @MainActor (TranslationLanguagePackDownloadOutcome) -> Void) -> (TranslationSession) async -> Void {
         { session in
-            do {
-                try Task.checkCancellation()
-                if #available(macOS 26.0, *), !session.canRequestDownloads {
-                    languagePackLogger.error("系统不允许请求语言下载 (canRequestDownloads=false), source=\(session.sourceLanguage?.maximalIdentifier ?? "nil", privacy: .public), target=\(session.targetLanguage?.maximalIdentifier ?? "nil", privacy: .public)")
-                    await finished(.failure(.notInstalled))
-                    return
-                }
-                try await session.prepareTranslation()
-                try Task.checkCancellation()
+            await TranslationSystemTaskHost.runSession(session, prepare: true, logger: languagePackLogger, failureLabel: "语言包下载失败", body: { _ in
                 await finished(.success)
-            } catch {
-                guard !Task.isCancelled else { return }
-                languagePackLogger.error("语言包下载失败: \(String(describing: error), privacy: .public)")
-                await finished(.failure(.classify(error)))
-            }
+            }, onFailure: { reason in
+                finished(.failure(reason))
+            })
         }
     }
 }

@@ -35,13 +35,17 @@ struct ScrollStitcher: Sendable {
     private var bodyRows = 0
 
     /// Sticky/fixed band buffers retained at most once at the extreme boundary.
-    private var leadingStickyHeader: Data?
-    private var leadingStickyHeaderRows = 0
-    private var trailingStickyFooter: Data?
-    private var trailingStickyFooterRows = 0
+    private var leadingStickyHeader: Segment?
+    private var trailingStickyFooter: Segment?
 
-    private var detectedStickyTop = 0
-    private var detectedStickyBottom = 0
+    private var orderedSegments: [Segment] {
+        var result: [Segment] = []
+        result.reserveCapacity(bodySegments.count + 2)
+        if let leadingStickyHeader, leadingStickyHeader.rowCount > 0 { result.append(leadingStickyHeader) }
+        result.append(contentsOf: bodySegments)
+        if let trailingStickyFooter, trailingStickyFooter.rowCount > 0 { result.append(trailingStickyFooter) }
+        return result
+    }
 
     init(configuration: ScrollStitchConfiguration) throws {
         guard configuration.minimumOverlapRows > 0,
@@ -66,16 +70,14 @@ struct ScrollStitcher: Sendable {
         try verifyExplicitFixedBands(frame)
 
         let currFingerprints = computeFingerprints(for: frame)
-        let activeX = activeXStart..<activeXEnd
 
-        if let lastFrame, isFrameDuplicate(previous: lastFrame, current: frame, activeX: activeX) {
+        if let lastFrame, isFrameDuplicate(previous: lastFrame, current: frame) {
             return .duplicate
         }
 
         let (topExclusion, bottomExclusion) = resolveBandExclusions(
             current: frame,
-            currentFingerprints: currFingerprints,
-            activeX: activeX
+            currentFingerprints: currFingerprints
         )
         let activeHeight = frameHeight - topExclusion - bottomExclusion
         guard activeHeight > configuration.minimumOverlapRows else {
@@ -90,37 +92,25 @@ struct ScrollStitcher: Sendable {
             current: frame,
             currFingerprints: currFingerprints,
             topExclusion: topExclusion,
-            bottomExclusion: bottomExclusion,
-            activeX: activeX
+            bottomExclusion: bottomExclusion
         )
 
         switch searchResult {
-        case .matched(let overlap, let seamRowInOverlap, _):
+        case .matched(let overlap, let seamRowInOverlap):
             let newRows = activeHeight - overlap
             guard newRows > 0 else { return .duplicate }
 
             // Restore or update sticky bands before mutating body segments.
             syncStickyBands(current: frame, topExclusion: topExclusion, bottomExclusion: bottomExclusion)
-            try checkBudgetsForAdding(newRows: newRows)
+            try checkBudgets(projectedHeight: totalOutputRows + newRows, extraRows: newRows)
 
-            switch configuration.direction {
-            case .down:
-                appendDownSlice(
-                    from: frame,
-                    topExclusion: topExclusion,
-                    bottomExclusion: bottomExclusion,
-                    overlap: overlap,
-                    seamRowInOverlap: seamRowInOverlap
-                )
-            case .up:
-                prependUpSlice(
-                    from: frame,
-                    topExclusion: topExclusion,
-                    bottomExclusion: bottomExclusion,
-                    overlap: overlap,
-                    seamRowInOverlap: seamRowInOverlap
-                )
-            }
+            applySlice(
+                from: frame,
+                topExclusion: topExclusion,
+                bottomExclusion: bottomExclusion,
+                overlap: overlap,
+                seamRowInOverlap: seamRowInOverlap
+            )
 
             self.lastFrame = frame
             self.lastFingerprints = currFingerprints
@@ -141,30 +131,12 @@ struct ScrollStitcher: Sendable {
     func image() throws -> ScrollPixelBuffer? {
         guard firstFrame != nil else { return nil }
         let totalRows = totalOutputRows
-        guard totalRows > 0, frameWidth <= (Int.max / 4) / totalRows else {
-            throw ScrollStitchFailure.outputLimit
-        }
-        if let maxH = configuration.maximumOutputHeight, totalRows > maxH {
-            throw ScrollStitchFailure.outputLimit
-        }
-        if let maxP = configuration.maximumOutputPixels, Int64(frameWidth) * Int64(totalRows) > Int64(maxP) {
-            throw ScrollStitchFailure.outputLimit
-        }
+        try checkBudgets(projectedHeight: totalRows, extraRows: totalRows)
         let outputBytes = totalRows * rowBytes
-        if let maxBytes = configuration.maximumWorkingBytes,
-           estimatedBytes(includingAssemblyBytes: outputBytes) > maxBytes {
-            throw ScrollStitchFailure.memoryLimit
-        }
 
         var assembled = Data(capacity: outputBytes)
-        if let leadingStickyHeader, leadingStickyHeaderRows > 0 {
-            assembled.append(leadingStickyHeader)
-        }
-        for segment in bodySegments {
+        for segment in orderedSegments {
             assembled.append(segment.rgba)
-        }
-        if let trailingStickyFooter, trailingStickyFooterRows > 0 {
-            assembled.append(trailingStickyFooter)
         }
         return try ScrollPixelBuffer(width: frameWidth, height: totalRows, rgba: assembled)
     }
@@ -204,42 +176,18 @@ struct ScrollStitcher: Sendable {
         ) else { return nil }
         context.interpolationQuality = .medium
 
-        var segmentsToDraw: [(rows: Int, data: Data)] = []
-        if let leadingStickyHeader, leadingStickyHeaderRows > 0 {
-            segmentsToDraw.append((leadingStickyHeaderRows, leadingStickyHeader))
-        }
-        for seg in bodySegments {
-            segmentsToDraw.append((seg.rowCount, seg.rgba))
-        }
-        if let trailingStickyFooter, trailingStickyFooterRows > 0 {
-            segmentsToDraw.append((trailingStickyFooterRows, trailingStickyFooter))
-        }
-
         var segStartRow = 0
-        for segment in segmentsToDraw {
-            let segEndRow = segStartRow + segment.rows
+        for segment in orderedSegments {
+            let segEndRow = segStartRow + segment.rowCount
             let overlapStart = max(segStartRow, sourceStartRow)
             let overlapEnd = min(segEndRow, sourceEndRow)
             if overlapEnd > overlapStart {
                 let sliceStart = overlapStart - segStartRow
                 let sliceCount = overlapEnd - overlapStart
-                let sliceData = (sliceStart == 0 && sliceCount == segment.rows)
-                    ? segment.data
-                    : segment.data.subdata(in: (sliceStart * rowBytes)..<((sliceStart + sliceCount) * rowBytes))
-                if let provider = CGDataProvider(data: sliceData as CFData),
-                   let cgSlice = CGImage(
-                       width: frameWidth,
-                       height: sliceCount,
-                       bitsPerComponent: 8,
-                       bitsPerPixel: 32,
-                       bytesPerRow: rowBytes,
-                       space: colorSpace,
-                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                       provider: provider,
-                       decode: nil,
-                       shouldInterpolate: true,
-                       intent: .defaultIntent
-                   ) {
+                let sliceData = (sliceStart == 0 && sliceCount == segment.rowCount)
+                    ? segment.rgba
+                    : segment.rgba.subdata(in: (sliceStart * rowBytes)..<((sliceStart + sliceCount) * rowBytes))
+                if let cgSlice = ScrollPixelBuffer.makeCGImage(rgba: sliceData, width: frameWidth, height: sliceCount, colorSpace: colorSpace) {
                     let relStart = overlapStart - sourceStartRow
                     let topY = Double(thumbH) * (1.0 - Double(relStart) / Double(displayedRows))
                     let bottomY = Double(thumbH) * (1.0 - Double(relStart + sliceCount) / Double(displayedRows))
@@ -296,16 +244,14 @@ struct ScrollStitcher: Sendable {
         let middleRows = frame.height - topRows - bottomRows
 
         if topRows > 0 {
-            leadingStickyHeader = sliceData(frame, rows: 0..<topRows)
-            leadingStickyHeaderRows = topRows
+            leadingStickyHeader = Segment(rowCount: topRows, rgba: sliceData(frame, rows: 0..<topRows))
         }
         if middleRows > 0 {
             bodySegments = [Segment(rowCount: middleRows, rgba: sliceData(frame, rows: topRows..<(frame.height - bottomRows)))]
             bodyRows = middleRows
         }
         if bottomRows > 0 {
-            trailingStickyFooter = sliceData(frame, rows: (frame.height - bottomRows)..<frame.height)
-            trailingStickyFooterRows = bottomRows
+            trailingStickyFooter = Segment(rowCount: bottomRows, rgba: sliceData(frame, rows: (frame.height - bottomRows)..<frame.height))
         }
 
         progress = ScrollStitchProgress(
@@ -337,10 +283,9 @@ struct ScrollStitcher: Sendable {
 
     // MARK: - Sticky Band Detection
 
-    private mutating func resolveBandExclusions(
+    private func resolveBandExclusions(
         current: ScrollPixelBuffer,
-        currentFingerprints: [RowFingerprint],
-        activeX: Range<Int>
+        currentFingerprints: [RowFingerprint]
     ) -> (top: Int, bottom: Int) {
         if configuration.fixedHeaderRows > 0 || configuration.fixedFooterRows > 0 || !configuration.detectStickyBands {
             return (configuration.fixedHeaderRows, configuration.fixedFooterRows)
@@ -349,84 +294,61 @@ struct ScrollStitcher: Sendable {
         let maxSticky = max(0, min(frameHeight / 3, frameHeight - configuration.minimumOverlapRows - 8))
         guard maxSticky >= 4 else { return (0, 0) }
 
-        var topMatched = 0
-        var topHasTexture = false
-        for y in 0..<maxSticky {
-            if rowMAE(previous: lastFrame, prevRow: y, current: current, currRow: y, activeX: activeX) <= 1.2 {
-                topMatched = y + 1
-                if !currentFingerprints[y].isBlank { topHasTexture = true }
-            } else {
-                break
+        func stickyBandRows(limit: Int, rowAt: (Int) -> Int) -> Int {
+            guard limit >= 4 else { return 0 }
+            var matched = 0
+            var hasTexture = false
+            for idx in 0..<min(maxSticky, limit) {
+                let y = rowAt(idx)
+                guard rowMAE(previous: lastFrame, prevRow: y, current: current, currRow: y) <= 1.2 else { break }
+                matched = idx + 1
+                if !currentFingerprints[y].isBlank { hasTexture = true }
             }
+            return (matched >= 4 && hasTexture && matched < maxSticky) ? matched : 0
         }
-        let candidateTop = (topMatched >= 4 && topHasTexture && topMatched < maxSticky) ? topMatched : 0
 
-        var bottomMatched = 0
-        var bottomHasTexture = false
+        let candidateTop = stickyBandRows(limit: maxSticky) { $0 }
         let bottomLimit = frameHeight - candidateTop - configuration.minimumOverlapRows - 4
-        if bottomLimit >= 4 {
-            let maxBottom = min(maxSticky, bottomLimit)
-            for offset in 0..<maxBottom {
-                let y = frameHeight - 1 - offset
-                if rowMAE(previous: lastFrame, prevRow: y, current: current, currRow: y, activeX: activeX) <= 1.2 {
-                    bottomMatched = offset + 1
-                    if !currentFingerprints[y].isBlank { bottomHasTexture = true }
-                } else {
-                    break
-                }
-            }
-        }
-        let candidateBottom = (bottomMatched >= 4 && bottomHasTexture && bottomMatched < maxSticky) ? bottomMatched : 0
-
-        detectedStickyTop = candidateTop
-        detectedStickyBottom = candidateBottom
-        return (detectedStickyTop, detectedStickyBottom)
+        let candidateBottom = stickyBandRows(limit: bottomLimit) { frameHeight - 1 - $0 }
+        return (candidateTop, candidateBottom)
     }
 
     private mutating func syncStickyBands(current: ScrollPixelBuffer, topExclusion: Int, bottomExclusion: Int) {
-        if configuration.direction == .down && configuration.fixedFooterRows == 0 {
-            if bottomExclusion > trailingStickyFooterRows {
-                let delta = bottomExclusion - trailingStickyFooterRows
-                if bodyRows > delta {
-                    trimTrailingBodyRows(delta)
-                    trailingStickyFooter = sliceData(current, rows: (frameHeight - bottomExclusion)..<frameHeight)
-                    trailingStickyFooterRows = bottomExclusion
-                }
-            } else if bottomExclusion == 0 && trailingStickyFooterRows > 0, let restored = trailingStickyFooter {
-                bodySegments.append(Segment(rowCount: trailingStickyFooterRows, rgba: restored))
-                bodyRows += trailingStickyFooterRows
-                trailingStickyFooter = nil
-                trailingStickyFooterRows = 0
-            } else if bottomExclusion > 0 {
-                trailingStickyFooter = sliceData(current, rows: (frameHeight - bottomExclusion)..<frameHeight)
-                trailingStickyFooterRows = bottomExclusion
+        let isDown = configuration.direction == .down
+        guard isDown ? configuration.fixedFooterRows == 0 : configuration.fixedHeaderRows == 0 else { return }
+        let exclusion = isDown ? bottomExclusion : topExclusion
+        let rows = isDown ? (frameHeight - exclusion)..<frameHeight : 0..<exclusion
+        var band = isDown ? trailingStickyFooter : leadingStickyHeader
+        let currentRows = band?.rowCount ?? 0
+
+        if exclusion > currentRows {
+            let delta = exclusion - currentRows
+            if bodyRows > delta {
+                trimBodyRows(delta, fromLeading: !isDown)
+                band = Segment(rowCount: exclusion, rgba: sliceData(current, rows: rows))
             }
-        } else if configuration.direction == .up && configuration.fixedHeaderRows == 0 {
-            if topExclusion > leadingStickyHeaderRows {
-                let delta = topExclusion - leadingStickyHeaderRows
-                if bodyRows > delta {
-                    trimLeadingBodyRows(delta)
-                    leadingStickyHeader = sliceData(current, rows: 0..<topExclusion)
-                    leadingStickyHeaderRows = topExclusion
-                }
-            } else if topExclusion == 0 && leadingStickyHeaderRows > 0, let restored = leadingStickyHeader {
-                bodySegments.insert(Segment(rowCount: leadingStickyHeaderRows, rgba: restored), at: 0)
-                bodyRows += leadingStickyHeaderRows
-                leadingStickyHeader = nil
-                leadingStickyHeaderRows = 0
-            } else if topExclusion > 0 {
-                leadingStickyHeader = sliceData(current, rows: 0..<topExclusion)
-                leadingStickyHeaderRows = topExclusion
-            }
+        } else if exclusion == 0, let restored = band {
+            if isDown { bodySegments.append(restored) } else { bodySegments.insert(restored, at: 0) }
+            bodyRows += restored.rowCount
+            band = nil
+        } else if exclusion > 0 {
+            band = Segment(rowCount: exclusion, rgba: sliceData(current, rows: rows))
         }
+
+        if isDown { trailingStickyFooter = band } else { leadingStickyHeader = band }
     }
 
     // MARK: - Overlap Search
 
     private enum OverlapSearchResult {
-        case matched(overlap: Int, seamRowInOverlap: Int, mae: Double)
+        case matched(overlap: Int, seamRowInOverlap: Int)
         case transientRubberBand
         case noMatch
+    }
+
+    private func overlapStarts(topExclusion: Int, activeHeight: Int, overlap: Int) -> (prev: Int, curr: Int) {
+        let shifted = topExclusion + (activeHeight - overlap)
+        return configuration.direction == .down ? (shifted, topExclusion) : (topExclusion, shifted)
     }
 
     private func findOverlap(
@@ -435,8 +357,7 @@ struct ScrollStitcher: Sendable {
         current: ScrollPixelBuffer,
         currFingerprints: [RowFingerprint],
         topExclusion: Int,
-        bottomExclusion: Int,
-        activeX: Range<Int>
+        bottomExclusion: Int
     ) throws -> OverlapSearchResult {
         let activeHeight = frameHeight - topExclusion - bottomExclusion
         let minOverlap = configuration.minimumOverlapRows
@@ -445,25 +366,22 @@ struct ScrollStitcher: Sendable {
 
         let useFullScan = activeHeight <= 180 || frameWidth <= 48
 
-        var candidateScores: [(overlap: Int, score: Double)] = []
-        candidateScores.reserveCapacity(maxOverlap - minOverlap + 1)
-
-        for overlap in minOverlap...maxOverlap {
-            let score = fingerprintDistance(
-                prevFingerprints: prevFingerprints,
-                currFingerprints: currFingerprints,
-                topExclusion: topExclusion,
-                activeHeight: activeHeight,
-                overlap: overlap,
-                direction: configuration.direction
-            )
-            candidateScores.append((overlap, score))
-        }
-
         var candidatesToVerify = Set<Int>()
         if useFullScan {
             for overlap in minOverlap...maxOverlap { candidatesToVerify.insert(overlap) }
         } else {
+            var candidateScores: [(overlap: Int, score: Double)] = []
+            candidateScores.reserveCapacity(maxOverlap - minOverlap + 1)
+            for overlap in minOverlap...maxOverlap {
+                let score = fingerprintDistance(
+                    prevFingerprints: prevFingerprints,
+                    currFingerprints: currFingerprints,
+                    topExclusion: topExclusion,
+                    activeHeight: activeHeight,
+                    overlap: overlap
+                )
+                candidateScores.append((overlap, score))
+            }
             let sorted = candidateScores.sorted { $0.score < $1.score }
             let topCount = min(16, sorted.count)
             for item in sorted.prefix(topCount) {
@@ -493,15 +411,13 @@ struct ScrollStitcher: Sendable {
                 currFingerprints: currFingerprints,
                 topExclusion: topExclusion,
                 activeHeight: activeHeight,
-                overlap: overlap,
-                activeX: activeX
+                overlap: overlap
             )
             let textured = overlapHasTexture(
                 fingerprints: currFingerprints,
                 topExclusion: topExclusion,
                 activeHeight: activeHeight,
-                overlap: overlap,
-                direction: configuration.direction
+                overlap: overlap
             )
             verified.append(CandidateMatch(overlap: overlap, mae: mae, hasTexture: textured))
         }
@@ -526,8 +442,7 @@ struct ScrollStitcher: Sendable {
                    previous: previous,
                    current: current,
                    topExclusion: topExclusion,
-                   activeHeight: activeHeight,
-                   activeX: activeX
+                   activeHeight: activeHeight
                ) {
                 return .transientRubberBand
             }
@@ -549,10 +464,9 @@ struct ScrollStitcher: Sendable {
             current: current,
             topExclusion: topExclusion,
             activeHeight: activeHeight,
-            overlap: best.overlap,
-            activeX: activeX
+            overlap: best.overlap
         )
-        return .matched(overlap: best.overlap, seamRowInOverlap: seamRow, mae: best.mae)
+        return .matched(overlap: best.overlap, seamRowInOverlap: seamRow)
     }
 
     private func fingerprintDistance(
@@ -560,19 +474,9 @@ struct ScrollStitcher: Sendable {
         currFingerprints: [RowFingerprint],
         topExclusion: Int,
         activeHeight: Int,
-        overlap: Int,
-        direction: ScrollDirection
+        overlap: Int
     ) -> Double {
-        let prevStart: Int
-        let currStart: Int
-        switch direction {
-        case .down:
-            prevStart = topExclusion + (activeHeight - overlap)
-            currStart = topExclusion
-        case .up:
-            prevStart = topExclusion
-            currStart = topExclusion + (activeHeight - overlap)
-        }
+        let (prevStart, currStart) = overlapStarts(topExclusion: topExclusion, activeHeight: activeHeight, overlap: overlap)
 
         let step = max(1, overlap / 28)
         var total = 0.0
@@ -605,19 +509,9 @@ struct ScrollStitcher: Sendable {
         currFingerprints: [RowFingerprint],
         topExclusion: Int,
         activeHeight: Int,
-        overlap: Int,
-        activeX: Range<Int>
+        overlap: Int
     ) -> Double {
-        let prevStart: Int
-        let currStart: Int
-        switch configuration.direction {
-        case .down:
-            prevStart = topExclusion + (activeHeight - overlap)
-            currStart = topExclusion
-        case .up:
-            prevStart = topExclusion
-            currStart = topExclusion + (activeHeight - overlap)
-        }
+        let (prevStart, currStart) = overlapStarts(topExclusion: topExclusion, activeHeight: activeHeight, overlap: overlap)
 
         var rowsToSample: [Int] = []
         if overlap <= 96 {
@@ -643,13 +537,7 @@ struct ScrollStitcher: Sendable {
         guard !rowsToSample.isEmpty else { return .greatestFiniteMagnitude }
         var totalMAE = 0.0
         for r in rowsToSample {
-            totalMAE += rowMAE(
-                previous: previous,
-                prevRow: prevStart + r,
-                current: current,
-                currRow: currStart + r,
-                activeX: activeX
-            )
+            totalMAE += rowMAE(previous: previous, prevRow: prevStart + r, current: current, currRow: currStart + r)
         }
         return totalMAE / Double(rowsToSample.count)
     }
@@ -658,10 +546,9 @@ struct ScrollStitcher: Sendable {
         fingerprints: [RowFingerprint],
         topExclusion: Int,
         activeHeight: Int,
-        overlap: Int,
-        direction: ScrollDirection
+        overlap: Int
     ) -> Bool {
-        let start = direction == .down ? topExclusion : topExclusion + (activeHeight - overlap)
+        let start = overlapStarts(topExclusion: topExclusion, activeHeight: activeHeight, overlap: overlap).curr
         var nonBlank = 0
         for r in 0..<overlap {
             if !fingerprints[start + r].isBlank {
@@ -676,8 +563,7 @@ struct ScrollStitcher: Sendable {
         previous: ScrollPixelBuffer,
         current: ScrollPixelBuffer,
         topExclusion: Int,
-        activeHeight: Int,
-        activeX: Range<Int>
+        activeHeight: Int
     ) -> Bool {
         let maxShift = min(24, max(0, activeHeight - configuration.minimumOverlapRows - 1))
         guard maxShift >= 1 else { return false }
@@ -689,7 +575,7 @@ struct ScrollStitcher: Sendable {
             let step = max(1, overlap / 24)
             var count = 0
             for r in Swift.stride(from: 0, to: overlap, by: step) {
-                sum += rowMAE(previous: previous, prevRow: prevStart + r, current: current, currRow: currStart + r, activeX: activeX)
+                sum += rowMAE(previous: previous, prevRow: prevStart + r, current: current, currRow: currStart + r)
                 count += 1
             }
             if count > 0, (sum / Double(count)) <= 3.0 {
@@ -704,132 +590,66 @@ struct ScrollStitcher: Sendable {
         current: ScrollPixelBuffer,
         topExclusion: Int,
         activeHeight: Int,
-        overlap: Int,
-        activeX: Range<Int>
+        overlap: Int
     ) -> Int {
-        switch configuration.direction {
-        case .down:
-            let prevStart = topExclusion + (activeHeight - overlap)
-            let currStart = topExclusion
-            guard overlap >= 6 else { return overlap }
-            let boundaryError = rowMAE(
-                previous: previous,
-                prevRow: prevStart + overlap - 1,
-                current: current,
-                currRow: currStart + overlap - 1,
-                activeX: activeX
-            )
-            if boundaryError <= 0.3 { return overlap }
+        let isDown = configuration.direction == .down
+        let defaultRow = isDown ? overlap : 0
+        guard overlap >= 6 else { return defaultRow }
+        let (prevStart, currStart) = overlapStarts(topExclusion: topExclusion, activeHeight: activeHeight, overlap: overlap)
+        let boundaryOffset = isDown ? overlap - 1 : 0
+        let boundaryError = rowMAE(previous: previous, prevRow: prevStart + boundaryOffset, current: current, currRow: currStart + boundaryOffset)
+        if boundaryError <= 0.3 { return defaultRow }
 
-            let searchStart = overlap / 3
-            var bestRow = overlap
-            var bestErr = boundaryError
-            for r in searchStart..<overlap {
-                let err = rowMAE(previous: previous, prevRow: prevStart + r, current: current, currRow: currStart + r, activeX: activeX)
-                if err < bestErr {
-                    bestErr = err
-                    bestRow = r
-                }
+        let searchRange = isDown ? (overlap / 3)..<overlap : 1..<(max(1, (overlap * 2) / 3) + 1)
+        var bestRow = defaultRow
+        var bestErr = boundaryError
+        for r in searchRange {
+            let err = rowMAE(previous: previous, prevRow: prevStart + r, current: current, currRow: currStart + r)
+            if err < bestErr {
+                bestErr = err
+                bestRow = r
             }
-            return bestRow
-        case .up:
-            let prevStart = topExclusion
-            let currStart = topExclusion + (activeHeight - overlap)
-            guard overlap >= 6 else { return 0 }
-            let boundaryError = rowMAE(
-                previous: previous,
-                prevRow: prevStart,
-                current: current,
-                currRow: currStart,
-                activeX: activeX
-            )
-            if boundaryError <= 0.3 { return 0 }
-
-            let searchEnd = (overlap * 2) / 3
-            var bestRow = 0
-            var bestErr = boundaryError
-            for r in 1...max(1, searchEnd) {
-                let err = rowMAE(previous: previous, prevRow: prevStart + r, current: current, currRow: currStart + r, activeX: activeX)
-                if err < bestErr {
-                    bestErr = err
-                    bestRow = r
-                }
-            }
-            return bestRow
         }
+        return bestRow
     }
 
     // MARK: - Segment Mutation
 
-    private mutating func appendDownSlice(
+    private mutating func applySlice(
         from frame: ScrollPixelBuffer,
         topExclusion: Int,
         bottomExclusion: Int,
         overlap: Int,
         seamRowInOverlap: Int
     ) {
+        let isDown = configuration.direction == .down
         let activeEndRow = frameHeight - bottomExclusion
-        let currNewStart = topExclusion + seamRowInOverlap
-        let rowsToTrimFromBodyTail = overlap - seamRowInOverlap
-        if rowsToTrimFromBodyTail > 0 {
-            trimTrailingBodyRows(rowsToTrimFromBodyTail)
+        let trimRows = isDown ? (overlap - seamRowInOverlap) : seamRowInOverlap
+        if trimRows > 0 {
+            trimBodyRows(trimRows, fromLeading: !isDown)
         }
-        let addedCount = activeEndRow - currNewStart
+        let sliceStart = isDown ? (topExclusion + seamRowInOverlap) : topExclusion
+        let sliceEnd = isDown ? activeEndRow : (activeEndRow - overlap + seamRowInOverlap)
+        let addedCount = sliceEnd - sliceStart
         if addedCount > 0 {
-            let slice = sliceData(frame, rows: currNewStart..<activeEndRow)
-            bodySegments.append(Segment(rowCount: addedCount, rgba: slice))
+            let segment = Segment(rowCount: addedCount, rgba: sliceData(frame, rows: sliceStart..<sliceEnd))
+            if isDown { bodySegments.append(segment) } else { bodySegments.insert(segment, at: 0) }
             bodyRows += addedCount
         }
     }
 
-    private mutating func prependUpSlice(
-        from frame: ScrollPixelBuffer,
-        topExclusion: Int,
-        bottomExclusion: Int,
-        overlap: Int,
-        seamRowInOverlap: Int
-    ) {
-        let activeHeight = frameHeight - topExclusion - bottomExclusion
-        let newRows = activeHeight - overlap
-        let currEndRow = topExclusion + newRows + seamRowInOverlap
-        if seamRowInOverlap > 0 {
-            trimLeadingBodyRows(seamRowInOverlap)
-        }
-        let addedCount = currEndRow - topExclusion
-        if addedCount > 0 {
-            let slice = sliceData(frame, rows: topExclusion..<currEndRow)
-            bodySegments.insert(Segment(rowCount: addedCount, rgba: slice), at: 0)
-            bodyRows += addedCount
-        }
-    }
-
-    private mutating func trimTrailingBodyRows(_ count: Int) {
-        var remaining = count
-        while remaining > 0, var last = bodySegments.popLast() {
-            if last.rowCount <= remaining {
-                remaining -= last.rowCount
-                bodyRows -= last.rowCount
-            } else {
-                let keepRows = last.rowCount - remaining
-                last.rgba = last.rgba.prefix(keepRows * rowBytes)
-                bodySegments.append(Segment(rowCount: keepRows, rgba: last.rgba))
-                bodyRows -= remaining
-                remaining = 0
-            }
-        }
-    }
-
-    private mutating func trimLeadingBodyRows(_ count: Int) {
+    private mutating func trimBodyRows(_ count: Int, fromLeading: Bool) {
         var remaining = count
         while remaining > 0, !bodySegments.isEmpty {
-            var first = bodySegments.removeFirst()
-            if first.rowCount <= remaining {
-                remaining -= first.rowCount
-                bodyRows -= first.rowCount
+            var seg = fromLeading ? bodySegments.removeFirst() : bodySegments.removeLast()
+            if seg.rowCount <= remaining {
+                remaining -= seg.rowCount
+                bodyRows -= seg.rowCount
             } else {
-                let keepRows = first.rowCount - remaining
-                first.rgba = first.rgba.suffix(keepRows * rowBytes)
-                bodySegments.insert(Segment(rowCount: keepRows, rgba: first.rgba), at: 0)
+                let keepRows = seg.rowCount - remaining
+                seg.rgba = fromLeading ? seg.rgba.suffix(keepRows * rowBytes) : seg.rgba.prefix(keepRows * rowBytes)
+                let kept = Segment(rowCount: keepRows, rgba: seg.rgba)
+                if fromLeading { bodySegments.insert(kept, at: 0) } else { bodySegments.append(kept) }
                 bodyRows -= remaining
                 remaining = 0
             }
@@ -845,81 +665,73 @@ struct ScrollStitcher: Sendable {
         let xStep = span > 320 ? 2 : 1
         var result: [RowFingerprint] = []
         result.reserveCapacity(buffer.height)
+        var bucketSums = [Int](repeating: 0, count: 8)
+        var bucketCounts = [Int](repeating: 0, count: 8)
 
         buffer.rgba.withUnsafeBytes { raw in
             guard let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
-            for y in 0..<buffer.height {
-                let rowOffset = y * rowBytes
-                var lumaSum = 0
-                var gradSum = 0
-                var sampleCount = 0
-                var prevR = 0, prevG = 0, prevB = 0
-                var minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0
-                var b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0, b7 = 0
-                var c0 = 0, c1 = 0, c2 = 0, c3 = 0, c4 = 0, c5 = 0, c6 = 0, c7 = 0
+            bucketSums.withUnsafeMutableBufferPointer { sums in
+                bucketCounts.withUnsafeMutableBufferPointer { counts in
+                    for y in 0..<buffer.height {
+                        let rowOffset = y * rowBytes
+                        var lumaSum = 0
+                        var gradSum = 0
+                        var sampleCount = 0
+                        var prevR = 0, prevG = 0, prevB = 0
+                        var minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0
+                        for idx in 0..<8 { sums[idx] = 0; counts[idx] = 0 }
 
-                var x = startX
-                while x < endX {
-                    let px = rowOffset + x * 4
-                    let r = Int(base[px])
-                    let g = Int(base[px + 1])
-                    let b = Int(base[px + 2])
-                    let luma = (r * 77 + g * 150 + b * 29) >> 8
-                    lumaSum += luma
-                    if r < minR { minR = r }; if r > maxR { maxR = r }
-                    if g < minG { minG = g }; if g > maxG { maxG = g }
-                    if b < minB { minB = b }; if b > maxB { maxB = b }
-                    if sampleCount > 0 {
-                        gradSum += max(abs(r - prevR), max(abs(g - prevG), abs(b - prevB)))
-                    }
-                    prevR = r; prevG = g; prevB = b
-                    let bucket = min(7, ((x - startX) * 8) / span)
-                    switch bucket {
-                    case 0: b0 += luma; c0 += 1
-                    case 1: b1 += luma; c1 += 1
-                    case 2: b2 += luma; c2 += 1
-                    case 3: b3 += luma; c3 += 1
-                    case 4: b4 += luma; c4 += 1
-                    case 5: b5 += luma; c5 += 1
-                    case 6: b6 += luma; c6 += 1
-                    default: b7 += luma; c7 += 1
-                    }
-                    sampleCount += 1
-                    x += xStep
-                }
+                        var x = startX
+                        while x < endX {
+                            let px = rowOffset + x * 4
+                            let r = Int(base[px])
+                            let g = Int(base[px + 1])
+                            let b = Int(base[px + 2])
+                            let luma = (r * 77 + g * 150 + b * 29) >> 8
+                            lumaSum += luma
+                            if r < minR { minR = r }; if r > maxR { maxR = r }
+                            if g < minG { minG = g }; if g > maxG { maxG = g }
+                            if b < minB { minB = b }; if b > maxB { maxB = b }
+                            if sampleCount > 0 {
+                                gradSum += max(abs(r - prevR), max(abs(g - prevG), abs(b - prevB)))
+                            }
+                            prevR = r; prevG = g; prevB = b
+                            let bucket = min(7, ((x - startX) * 8) / span)
+                            sums[bucket] += luma
+                            counts[bucket] += 1
+                            sampleCount += 1
+                            x += xStep
+                        }
 
-                let mean = sampleCount > 0 ? lumaSum / sampleCount : 0
-                let avgGrad = sampleCount > 1 ? gradSum / (sampleCount - 1) : 0
-                let rgbSpan = max(maxR - minR, max(maxG - minG, maxB - minB))
-                var hash: UInt64 = 0
-                let bMeans = [
-                    c0 > 0 ? b0 / c0 : mean, c1 > 0 ? b1 / c1 : mean,
-                    c2 > 0 ? b2 / c2 : mean, c3 > 0 ? b3 / c3 : mean,
-                    c4 > 0 ? b4 / c4 : mean, c5 > 0 ? b5 / c5 : mean,
-                    c6 > 0 ? b6 / c6 : mean, c7 > 0 ? b7 / c7 : mean
-                ]
-                for idx in 0..<8 {
-                    let quantized = UInt64(clamping: bMeans[idx] >> 3) & 0x1F
-                    hash |= quantized << UInt64(idx * 5)
-                    if bMeans[idx] >= mean {
-                        hash |= UInt64(1) << UInt64(40 + idx)
+                        let mean = sampleCount > 0 ? lumaSum / sampleCount : 0
+                        let avgGrad = sampleCount > 1 ? gradSum / (sampleCount - 1) : 0
+                        let rgbSpan = max(maxR - minR, max(maxG - minG, maxB - minB))
+                        var hash: UInt64 = 0
+                        for idx in 0..<8 {
+                            let bMean = counts[idx] > 0 ? sums[idx] / counts[idx] : mean
+                            let quantized = UInt64(clamping: bMean >> 3) & 0x1F
+                            hash |= quantized << UInt64(idx * 5)
+                            if bMean >= mean {
+                                hash |= UInt64(1) << UInt64(40 + idx)
+                            }
+                        }
+                        let isBlank = avgGrad < 2 && rgbSpan < 8
+                        result.append(RowFingerprint(meanLuma: mean, gradient: avgGrad, hash64: hash, isBlank: isBlank))
                     }
                 }
-                let isBlank = avgGrad < 2 && rgbSpan < 8
-                result.append(RowFingerprint(meanLuma: mean, gradient: avgGrad, hash64: hash, isBlank: isBlank))
             }
         }
         return result
     }
 
-    private func isFrameDuplicate(previous: ScrollPixelBuffer, current: ScrollPixelBuffer, activeX: Range<Int>) -> Bool {
+    private func isFrameDuplicate(previous: ScrollPixelBuffer, current: ScrollPixelBuffer) -> Bool {
         let stepY = max(1, frameHeight / 48)
         var total = 0.0
         var count = 0
         var maxRowError = 0.0
         var y = 0
         while y < frameHeight {
-            let err = rowMAE(previous: previous, prevRow: y, current: current, currRow: y, activeX: activeX)
+            let err = rowMAE(previous: previous, prevRow: y, current: current, currRow: y)
             total += err
             if err > maxRowError { maxRowError = err }
             count += 1
@@ -930,15 +742,9 @@ struct ScrollStitcher: Sendable {
         return avg <= 0.6 && maxRowError <= 4.0
     }
 
-    private func rowMAE(
-        previous: ScrollPixelBuffer,
-        prevRow: Int,
-        current: ScrollPixelBuffer,
-        currRow: Int,
-        activeX: Range<Int>
-    ) -> Double {
-        let startX = activeX.lowerBound
-        let endX = activeX.upperBound
+    private func rowMAE(previous: ScrollPixelBuffer, prevRow: Int, current: ScrollPixelBuffer, currRow: Int) -> Double {
+        let startX = activeXStart
+        let endX = activeXEnd
         let span = endX - startX
         let xStep = span > 240 ? 2 : 1
         var diffSum = 0
@@ -973,18 +779,17 @@ struct ScrollStitcher: Sendable {
     // MARK: - Budgets & Progress
 
     private var totalOutputRows: Int {
-        leadingStickyHeaderRows + bodyRows + trailingStickyFooterRows
+        (leadingStickyHeader?.rowCount ?? 0) + bodyRows + (trailingStickyFooter?.rowCount ?? 0)
     }
 
     private func estimatedBytes(includingAssemblyBytes assemblyBytes: Int) -> Int {
         let storedSegmentBytes = bodySegments.reduce(0) { $0 + $1.rgba.count }
-        let stickyBytes = (leadingStickyHeader?.count ?? 0) + (trailingStickyFooter?.count ?? 0)
+        let stickyBytes = (leadingStickyHeader?.rgba.count ?? 0) + (trailingStickyFooter?.rgba.count ?? 0)
         let referenceBytes = progress.acceptedFrames > 1 ? (lastFrame?.rgba.count ?? 0) : 0
         return storedSegmentBytes + stickyBytes + referenceBytes + assemblyBytes
     }
 
-    private func checkBudgetsForAdding(newRows: Int) throws {
-        let projectedHeight = totalOutputRows + newRows
+    private func checkBudgets(projectedHeight: Int, extraRows: Int) throws {
         guard projectedHeight > 0, frameWidth <= (Int.max / 4) / projectedHeight else {
             throw ScrollStitchFailure.outputLimit
         }
@@ -995,7 +800,7 @@ struct ScrollStitcher: Sendable {
             throw ScrollStitchFailure.outputLimit
         }
         if let maxBytes = configuration.maximumWorkingBytes,
-           estimatedBytes(includingAssemblyBytes: newRows * rowBytes) > maxBytes {
+           estimatedBytes(includingAssemblyBytes: extraRows * rowBytes) > maxBytes {
             throw ScrollStitchFailure.memoryLimit
         }
     }

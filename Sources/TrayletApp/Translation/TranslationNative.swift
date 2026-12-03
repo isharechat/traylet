@@ -48,6 +48,16 @@ enum TranslationSystemSessionFailure: Equatable, Sendable {
         }
         return .unavailable
     }
+
+    func message(unavailable: String) -> String {
+        switch self {
+        case .notInstalled: "系统未允许下载语言模型。请在“系统设置 → 通用 → 语言与地区”中下载所需语言后重试。"
+        case .unsupportedPairing: "系统不支持当前语言对，请更换原文或译文语言。"
+        case .unableToIdentifyLanguage: "无法识别原文语言，请选择明确的原文语言后重试。"
+        case .cancelled: "已取消。"
+        case .unavailable: unavailable
+        }
+    }
 }
 protocol TranslationResourceChecking: Sendable {
     func status(text: String, source: String, target: String) async throws -> TranslationResourceState
@@ -250,25 +260,42 @@ struct TranslationSystemTaskHost: View {
             .allowsHitTesting(false)
             .translationTask(configuration, action: Self.action(work: work, prepare: prepare, completed: completed, failed: failed))
     }
-    private nonisolated static func action(work: TranslationWork, prepare: Bool, completed: @escaping @MainActor (TranslationWork, String) -> Void, failed: @escaping @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void) -> (TranslationSession) async -> Void {
-        { session in
-            do {
-                try Task.checkCancellation()
-                if #available(macOS 26.0, *), prepare, !session.canRequestDownloads {
-                    systemTaskLogger.error("系统不允许请求语言下载 (canRequestDownloads=false), source=\(session.sourceLanguage?.maximalIdentifier ?? "nil", privacy: .public), target=\(session.targetLanguage?.maximalIdentifier ?? "nil", privacy: .public)")
-                    await failed(work, .notInstalled)
+    nonisolated static func runSession(
+        _ session: TranslationSession,
+        prepare: Bool,
+        logger: Logger,
+        failureLabel: String,
+        body: (TranslationSession) async throws -> Void,
+        onFailure: @MainActor (TranslationSystemSessionFailure) -> Void
+    ) async {
+        do {
+            try Task.checkCancellation()
+            if prepare {
+                if #available(macOS 26.0, *), !session.canRequestDownloads {
+                    logger.error("系统不允许请求语言下载 (canRequestDownloads=false), source=\(session.sourceLanguage?.maximalIdentifier ?? "nil", privacy: .public), target=\(session.targetLanguage?.maximalIdentifier ?? "nil", privacy: .public)")
+                    await onFailure(.notInstalled)
                     return
                 }
-                if prepare { try await session.prepareTranslation() }
+                try await session.prepareTranslation()
                 try Task.checkCancellation()
+            }
+            try await body(session)
+        } catch {
+            guard !Task.isCancelled else { return }
+            logger.error("\(failureLabel, privacy: .public): \(String(describing: error), privacy: .public)")
+            await onFailure(.classify(error))
+        }
+    }
+
+    private nonisolated static func action(work: TranslationWork, prepare: Bool, completed: @escaping @MainActor (TranslationWork, String) -> Void, failed: @escaping @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void) -> (TranslationSession) async -> Void {
+        { session in
+            await runSession(session, prepare: prepare, logger: systemTaskLogger, failureLabel: "系统翻译失败", body: { session in
                 let response = try await session.translate(work.text)
                 try Task.checkCancellation()
                 await completed(work, response.targetText)
-            } catch {
-                guard !Task.isCancelled else { return }
-                systemTaskLogger.error("系统翻译失败: \(String(describing: error), privacy: .public)")
-                await failed(work, .classify(error))
-            }
+            }, onFailure: { reason in
+                failed(work, reason)
+            })
         }
     }
 }

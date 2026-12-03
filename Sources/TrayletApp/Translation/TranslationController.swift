@@ -39,7 +39,7 @@ import TrayletCore
     }
     @Published private var retryContext: RetryContext?
     init(configuration: TranslationConfiguration = TranslationConfiguration(), writer: any TextOutputWriting = SystemClipboardWriter(), availability: any TranslationResourceChecking = TranslationSystemResources(), recognizer: any TranslationRecognizing = TranslationVisionOCR(), speech: any TranslationSpeaking = TranslationLocalSpeech(),
-         presentWindow: @escaping (NSPanel) -> Void = { panel in panel.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }) {
+         presentWindow: @escaping (NSPanel) -> Void = { FloatingWindow.presentPanel($0) }) {
         self.configuration = configuration; selectedEngine = configuration.engine; lastDefault = configuration.engine; self.writer = writer; self.availability = availability; self.recognizer = recognizer; self.speech = speech
         self.presentWindow = presentWindow
         super.init()
@@ -110,11 +110,15 @@ import TrayletCore
         else if !text.isEmpty { lastSourceImage = nil }
         if image == nil, !text.isEmpty { flow.input = text; flow.clearOutput() }
         if panel == nil {
-            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 580, height: 580), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            panel.title = windowTitle; panel.isReleasedWhenClosed = false; panel.hidesOnDeactivate = false
-            backing = GlassWindowBacking(window: panel, content: GlassWindowBacking.hostingView(TranslationWorkspaceView(controller: self, flow: flow, configuration: configuration), fullBleed: true), fullBleedTitlebar: true)
-            panel.delegate = self; panel.center(); self.panel = panel; updateMinimumSize()
-            dismissal = FloatingWindow.hideOnResignKey(panel, canHide: { [weak self] in self?.preparingResources != true }) { [weak self] in self?.close() }
+            let created = FloatingWindow.makePanel(
+                title: windowTitle,
+                size: NSSize(width: 580, height: 580),
+                delegate: self,
+                rootView: TranslationWorkspaceView(controller: self, flow: flow, configuration: configuration),
+                canHide: { [weak self] in self?.preparingResources != true },
+                onHide: { [weak self] in self?.close() }
+            )
+            panel = created.panel; backing = created.backing; dismissal = created.dismissal
         }
         updateMinimumSize()
         if let panel { presentWindow(panel) }
@@ -260,21 +264,7 @@ import TrayletCore
     func failSystem(_ work: TranslationWork, reason: TranslationSystemSessionFailure = .unavailable) {
         guard flow.isCurrent(work), systemWork == work else { return }
         systemWork = nil; preparingResources = false
-        failSubmission(work, message: Self.systemFailureMessage(reason))
-    }
-    private static func systemFailureMessage(_ reason: TranslationSystemSessionFailure) -> String {
-        switch reason {
-        case .notInstalled:
-            return "系统未允许下载语言模型。请在“系统设置 → 通用 → 语言与地区”中下载所需语言后重试。"
-        case .unsupportedPairing:
-            return "系统不支持当前语言对，请更换原文或译文语言。"
-        case .unableToIdentifyLanguage:
-            return "无法识别原文语言，请选择明确的原文语言后重试。"
-        case .cancelled:
-            return "已取消。"
-        case .unavailable:
-            return "系统翻译未完成。请检查语言资源后重试，或更换语言。"
-        }
+        failSubmission(work, message: reason.message(unavailable: "系统翻译未完成。请检查语言资源后重试，或更换语言。"))
     }
     private func performSend(_ request: TranslationAIRequest, work: TranslationWork) async {
         guard !Task.isCancelled, work.engine != .system,
@@ -288,11 +278,7 @@ import TrayletCore
     }
     func clearOutput() { cancel(); flow.clearOutput() }
     func copy(_ text: String) {
-        switch writer.copyText(text) {
-        case .copied: notice = "已复制。"
-        case .changed: notice = "剪贴板在复制时发生变化，请重试。"
-        case .failed: notice = "复制失败，请重试；系统剪贴板可能已经清空。"
-        }
+        notice = writer.copyText(text).textCopyNotice
     }
     /// Starts reading a box aloud, or stops if that box is already being read.
     func toggleSpeaking(_ text: String, language: String, source: Bool) {

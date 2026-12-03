@@ -8,19 +8,32 @@ struct AppVersion: Comparable, Equatable, Sendable {
     var major: Int
     var minor: Int
     var patch: Int
-    var beta: Int?
-    var build: Int?
-    var isPreview: Bool
+    var beta: Int? = nil
+    var build: Int? = nil
+    var isPreview: Bool = false
 
-    init(major: Int, minor: Int, patch: Int, beta: Int? = nil, build: Int? = nil, isPreview: Bool = false) {
-        self.major = major
-        self.minor = minor
-        self.patch = patch
-        self.beta = beta
-        self.build = build
-        self.isPreview = isPreview
+    static func < (lhs: AppVersion, rhs: AppVersion) -> Bool {
+        if lhs.major != rhs.major { return lhs.major < rhs.major }
+        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
+        if lhs.patch != rhs.patch { return lhs.patch < rhs.patch }
+        switch (lhs.beta, rhs.beta) {
+        case (nil, nil):
+            break
+        case (nil, .some):
+            return false
+        case (.some, nil):
+            return true
+        case let (.some(l), .some(r)):
+            if l != r { return l < r }
+        }
+        if let lBuild = lhs.build, let rBuild = rhs.build, lBuild != rBuild {
+            return lBuild < rBuild
+        }
+        return false
     }
+}
 
+extension AppVersion {
     init?(string: String, build: Int? = nil) {
         var raw = string.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.hasPrefix("v") || raw.hasPrefix("V") {
@@ -49,38 +62,16 @@ struct AppVersion: Comparable, Equatable, Sendable {
         }
         self.init(major: major, minor: minor, patch: patch, beta: betaNumber, build: build, isPreview: preview)
     }
-
-    static func < (lhs: AppVersion, rhs: AppVersion) -> Bool {
-        if lhs.major != rhs.major { return lhs.major < rhs.major }
-        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
-        if lhs.patch != rhs.patch { return lhs.patch < rhs.patch }
-        switch (lhs.beta, rhs.beta) {
-        case (nil, nil):
-            break
-        case (nil, .some):
-            return false
-        case (.some, nil):
-            return true
-        case let (.some(l), .some(r)):
-            if l != r { return l < r }
-        }
-        if let lBuild = lhs.build, let rBuild = rhs.build, lBuild != rBuild {
-            return lBuild < rBuild
-        }
-        return false
-    }
 }
 
 struct UpdateRelease: Equatable, Sendable {
     let tagName: String
-    let version: AppVersion
+    var version: AppVersion
     let displayVersion: String
     let htmlURL: URL
-    let downloadURL: URL?
-    let sha256URL: URL?
+    var downloadURL: URL?
+    var sha256URL: URL?
     let releaseNotes: String
-    let isPrerelease: Bool
-    let publishedAt: String?
 
     private struct GitHubReleaseDTO: Decodable {
         struct AssetDTO: Decodable {
@@ -94,22 +85,18 @@ struct UpdateRelease: Equatable, Sendable {
         }
 
         let tagName: String
-        let name: String?
         let body: String?
         let draft: Bool
         let prerelease: Bool
         let htmlURL: URL
-        let publishedAt: String?
         let assets: [AssetDTO]
 
         enum CodingKeys: String, CodingKey {
             case tagName = "tag_name"
-            case name
             case body
             case draft
             case prerelease
             case htmlURL = "html_url"
-            case publishedAt = "published_at"
             case assets
         }
     }
@@ -132,22 +119,13 @@ struct UpdateRelease: Equatable, Sendable {
             let prerelease = dto.prerelease || version.beta != nil || version.isPreview
             if !includePreview && prerelease { continue }
 
-            let zipAsset = dto.assets.first {
-                $0.name.hasPrefix("Traylet-macos-arm64-") && $0.name.hasSuffix(".zip")
-            }
-            let shaAsset: GitHubReleaseDTO.AssetDTO?
-            if let zipAsset {
-                shaAsset = dto.assets.first { $0.name == "\(zipAsset.name).sha256" }
-                    ?? dto.assets.first { $0.name.hasPrefix("Traylet-macos-arm64-") && $0.name.hasSuffix(".zip.sha256") }
-                if let extractedBuild = extractBuildNumber(from: zipAsset.name) {
-                    version.build = extractedBuild
-                }
-            } else {
-                shaAsset = nil
+            let matched = matchReleaseAssets(in: dto.assets, name: \.name)
+            if let extractedBuild = matched.buildNumber {
+                version.build = extractedBuild
             }
 
-            let safeDownloadURL = zipAsset.flatMap { isAllowedURL($0.browserDownloadURL) ? $0.browserDownloadURL : nil }
-            let safeSHAURL = shaAsset.flatMap { isAllowedURL($0.browserDownloadURL) ? $0.browserDownloadURL : nil }
+            let safeDownloadURL = matched.zip.flatMap { isAllowedURL($0.browserDownloadURL) ? $0.browserDownloadURL : nil }
+            let safeSHAURL = matched.sha.flatMap { isAllowedURL($0.browserDownloadURL) ? $0.browserDownloadURL : nil }
             let display = dto.tagName.hasPrefix("v") ? String(dto.tagName.dropFirst()) : dto.tagName
             results.append(UpdateRelease(
                 tagName: dto.tagName,
@@ -156,12 +134,26 @@ struct UpdateRelease: Equatable, Sendable {
                 htmlURL: dto.htmlURL,
                 downloadURL: safeDownloadURL,
                 sha256URL: safeSHAURL,
-                releaseNotes: dto.body ?? "",
-                isPrerelease: prerelease,
-                publishedAt: dto.publishedAt
+                releaseNotes: dto.body ?? ""
             ))
         }
         return results.sorted { $0.version > $1.version }
+    }
+
+    private static func matchReleaseAssets<T>(in items: [T], name: (T) -> String) -> (zip: T?, sha: T?, buildNumber: Int?) {
+        guard let zip = items.first(where: {
+            let fileName = name($0)
+            return fileName.hasPrefix("Traylet-macos-arm64-") && fileName.hasSuffix(".zip")
+        }) else {
+            return (nil, nil, nil)
+        }
+        let zipName = name(zip)
+        let sha = items.first { name($0) == "\(zipName).sha256" }
+            ?? items.first {
+                let fileName = name($0)
+                return fileName.hasPrefix("Traylet-macos-arm64-") && fileName.hasSuffix(".zip.sha256")
+            }
+        return (zip, sha, extractBuildNumber(from: zipName))
     }
 
     private static func extractBuildNumber(from assetName: String) -> Int? {
@@ -190,9 +182,7 @@ struct UpdateRelease: Equatable, Sendable {
                 htmlURL: htmlURL,
                 downloadURL: nil,
                 sha256URL: nil,
-                releaseNotes: entry.content,
-                isPrerelease: prerelease,
-                publishedAt: entry.updated
+                releaseNotes: entry.content
             ))
         }
         return results.sorted { $0.version > $1.version }
@@ -211,34 +201,19 @@ struct UpdateRelease: Equatable, Sendable {
                 urls.append(url)
             }
         }
-        let zipURL = urls.first {
-            let name = $0.lastPathComponent
-            return name.hasPrefix("Traylet-macos-arm64-") && name.hasSuffix(".zip")
-        }
-        let shaURL: URL?
-        if let zipURL {
-            let zipName = zipURL.lastPathComponent
-            shaURL = urls.first { $0.lastPathComponent == "\(zipName).sha256" }
-                ?? urls.first {
-                    let name = $0.lastPathComponent
-                    return name.hasPrefix("Traylet-macos-arm64-") && name.hasSuffix(".zip.sha256")
-                }
-            return (zipURL, shaURL, extractBuildNumber(from: zipName))
-        }
-        return (nil, nil, nil)
+        let matched = matchReleaseAssets(in: urls, name: \.lastPathComponent)
+        return (matched.zip, matched.sha, matched.buildNumber)
     }
 }
 
 private final class AtomReleaseParser: NSObject, XMLParserDelegate {
     struct Entry {
         var htmlURL: URL?
-        var updated: String?
         var content: String = ""
     }
 
     private var entries: [Entry] = []
     private var currentEntry: Entry?
-    private var currentElement = ""
     private var buffer = ""
 
     func parse(data: Data) throws -> [Entry] {
@@ -251,7 +226,6 @@ private final class AtomReleaseParser: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
-        currentElement = elementName
         buffer = ""
         if elementName == "entry" {
             currentEntry = Entry()
@@ -268,16 +242,13 @@ private final class AtomReleaseParser: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
         let trimmed = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
-        if elementName == "updated", currentEntry != nil, !trimmed.isEmpty {
-            currentEntry?.updated = trimmed
-        } else if elementName == "content", currentEntry != nil {
+        if elementName == "content", currentEntry != nil {
             currentEntry?.content = trimmed.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
         } else if elementName == "entry", let entry = currentEntry {
             entries.append(entry)
             currentEntry = nil
         }
-        currentElement = ""
         buffer = ""
     }
 }
@@ -335,21 +306,23 @@ struct URLSessionUpdateTransport: UpdateTransport {
     }
 
     private static func defaultUserAgent() -> String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "TrayletReleaseVersion") as? String
-            ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            ?? "dev"
-        return "Traylet/\(version)"
+        "Traylet/\(Bundle.main.trayletReleaseVersion ?? "dev")"
     }
 
-    func fetchData(from url: URL) async throws -> Data {
+    private func makeRequest(url: URL, timeout: TimeInterval) throws -> URLRequest {
         guard UpdateRelease.isAllowedURL(url) else {
             throw FeatureIssue.unavailable("更新地址无效。")
         }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    func fetchData(from url: URL) async throws -> Data {
+        var request = try makeRequest(url: url, timeout: 15)
         if url.host == "api.github.com" {
             request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         }
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             if http.statusCode == 429 || (http.statusCode == 403 && http.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0") {
@@ -364,11 +337,7 @@ struct URLSessionUpdateTransport: UpdateTransport {
     }
 
     func downloadFile(from url: URL, to destination: URL) async throws {
-        guard UpdateRelease.isAllowedURL(url) else {
-            throw FeatureIssue.unavailable("更新地址无效。")
-        }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 120)
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let request = try makeRequest(url: url, timeout: 120)
         let (tempURL, response) = try await session.download(for: request)
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw FeatureIssue.unavailable("下载更新包失败（状态码 \(http.statusCode)）。")
@@ -379,6 +348,21 @@ struct URLSessionUpdateTransport: UpdateTransport {
         }
         try fm.moveItem(at: tempURL, to: destination)
     }
+}
+
+extension Bundle {
+    var trayletReleaseVersion: String? {
+        object(forInfoDictionaryKey: "TrayletReleaseVersion") as? String
+            ?? object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    }
+}
+
+private func recreateDirectory(at url: URL) throws {
+    let fm = FileManager.default
+    if fm.fileExists(atPath: url.path) {
+        try fm.removeItem(at: url)
+    }
+    try fm.createDirectory(at: url, withIntermediateDirectories: true)
 }
 
 protocol UpdateInstalling: Sendable {
@@ -397,11 +381,8 @@ struct SystemUpdateInstaller: UpdateInstalling {
             throw FeatureIssue.unavailable("更新包 SHA-256 校验失败，已中止安装。")
         }
 
+        try recreateDirectory(at: stagingDirectory)
         let fm = FileManager.default
-        if fm.fileExists(atPath: stagingDirectory.path) {
-            try fm.removeItem(at: stagingDirectory)
-        }
-        try fm.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
 
         try runProcess("/usr/bin/ditto", arguments: ["-x", "-k", zipURL.path, stagingDirectory.path])
 
@@ -521,7 +502,7 @@ struct SystemUpdateInstaller: UpdateInstalling {
     static let defaultFeedURL = URL(string: "https://api.github.com/repos/isharechat/traylet/releases?per_page=10")!
 
     @Published private(set) var state: UpdateState = .idle
-    @Published private(set) var lastCheckedAt: Date?
+    private(set) var lastCheckedAt: Date?
 
     private let preferences: PreferencesStore
     private let actions: SettingsActions
@@ -563,9 +544,7 @@ struct SystemUpdateInstaller: UpdateInstalling {
         if let currentVersion {
             self.currentVersion = currentVersion
         } else {
-            let versionString = Bundle.main.object(forInfoDictionaryKey: "TrayletReleaseVersion") as? String
-                ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-                ?? "0.1.0-beta.3"
+            let versionString = Bundle.main.trayletReleaseVersion ?? "0.1.0-beta.3"
             let buildInt = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap(Int.init)
             self.currentVersion = AppVersion(string: versionString, build: buildInt)
                 ?? AppVersion(major: 0, minor: 1, patch: 0, beta: 3, build: buildInt)
@@ -625,8 +604,7 @@ struct SystemUpdateInstaller: UpdateInstalling {
             }
         } catch {
             if manual {
-                let message = (error as? FeatureIssue)?.localizedDescription ?? error.localizedDescription
-                state = .failed(message)
+                state = .failed(error.localizedDescription)
             } else {
                 state = .idle
             }
@@ -650,21 +628,9 @@ struct SystemUpdateInstaller: UpdateInstalling {
                 if let htmlData = try? await transport.fetchData(from: assetsURL),
                    let html = String(data: htmlData, encoding: .utf8) {
                     let parsed = UpdateRelease.parseExpandedAssets(from: html)
-                    var updatedVersion = newest.version
-                    if let build = parsed.buildNumber {
-                        updatedVersion.build = build
-                    }
-                    newest = UpdateRelease(
-                        tagName: newest.tagName,
-                        version: updatedVersion,
-                        displayVersion: newest.displayVersion,
-                        htmlURL: newest.htmlURL,
-                        downloadURL: parsed.downloadURL,
-                        sha256URL: parsed.sha256URL,
-                        releaseNotes: newest.releaseNotes,
-                        isPrerelease: newest.isPrerelease,
-                        publishedAt: newest.publishedAt
-                    )
+                    if let build = parsed.buildNumber { newest.version.build = build }
+                    newest.downloadURL = parsed.downloadURL
+                    newest.sha256URL = parsed.sha256URL
                     releases[0] = newest
                 }
             }
@@ -696,12 +662,8 @@ struct SystemUpdateInstaller: UpdateInstalling {
         }
         state = .downloading(release)
         do {
-            let fm = FileManager.default
             let workDir = stagingRoot.appendingPathComponent(release.tagName, isDirectory: true)
-            if fm.fileExists(atPath: workDir.path) {
-                try fm.removeItem(at: workDir)
-            }
-            try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+            try recreateDirectory(at: workDir)
 
             let shaData = try await transport.fetchData(from: shaURL)
             guard let expectedSHA = Self.parseSHA256Hex(from: shaData) else {
@@ -719,8 +681,7 @@ struct SystemUpdateInstaller: UpdateInstalling {
             let canReplace = installer.canReplaceRunningApp(currentAppURL: currentBundleURL())
             state = .readyToInstall(release, stagedAppURL: stagedApp, canReplaceInPlace: canReplace)
         } catch {
-            let message = (error as? FeatureIssue)?.localizedDescription ?? error.localizedDescription
-            state = .failed(message)
+            state = .failed(error.localizedDescription)
         }
     }
 
@@ -735,8 +696,7 @@ struct SystemUpdateInstaller: UpdateInstalling {
                 )
                 requestQuit()
             } catch {
-                let message = (error as? FeatureIssue)?.localizedDescription ?? error.localizedDescription
-                state = .failed(message)
+                state = .failed(error.localizedDescription)
             }
         } else {
             installer.revealInFinder(stagedAppURL)

@@ -146,15 +146,13 @@ import TrayletCore
                         .background(Color(nsColor: .windowBackgroundColor)).environment(\.colorScheme, scheme).transaction { $0.disablesAnimations = true }.frame(width: size.width, height: size.height)
                     let host = NSHostingView(rootView: view)
                     let window = makeWindow(host, size: size, scheme: scheme)
-                    do {
-                        try await settle(host)
-                        for section in SettingsSection.allCases {
-                            navigation.navigate(to: section)
-                            try await settle(host, milliseconds: 350)
-                            records.append(try cache(host, window: window, name: "settings-\(label(scheme))-\(widthName)-\(section.rawValue)", in: directory))
-                        }
-                        window.contentView = nil; window.close()
-                    } catch { window.contentView = nil; window.close(); throw error }
+                    defer { window.contentView = nil; window.close() }
+                    try await settle(host)
+                    for section in SettingsSection.allCases {
+                        navigation.navigate(to: section)
+                        try await settle(host, milliseconds: 350)
+                        records.append(try cache(host, window: window, name: "settings-\(label(scheme))-\(widthName)-\(section.rawValue)", in: directory))
+                    }
                 }
             }
             await settingsClipboard.shutdownAndWait()
@@ -202,34 +200,38 @@ import TrayletCore
         return .init(name: filename, width: width, height: height, byteCount: data.count, windowWasVisible: window.isVisible)
     }
 
-    /// Crisp 2x document made from local drawing commands, independent of the display.
-    private static func syntheticImage() throws -> RasterImage {
-        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1800, pixelsHigh: 1240, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw EvidenceFailure.bitmap("fixture") }
+    private static func renderBitmap(width: Int, height: Int, label: String, draw: () -> Void) throws -> RasterImage {
+        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+              let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw EvidenceFailure.bitmap(label) }
         NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
-        NSColor(calibratedRed: 0.92, green: 0.95, blue: 0.98, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: 1800, height: 1240).fill()
-        NSColor.white.setFill(); NSBezierPath(roundedRect: NSRect(x: 80, y: 140, width: 1640, height: 1000), xRadius: 24, yRadius: 24).fill()
-        ("Traylet · Synthetic workspace" as NSString).draw(at: CGPoint(x: 180, y: 940), withAttributes: [.font: NSFont.systemFont(ofSize: 52, weight: .semibold), .foregroundColor: NSColor.black])
-        ("Capture a clear idea.\nLocal pixels · Native controls · Explicit actions\n合成文档用于框选、标注与高斯模糊验收。" as NSString).draw(in: NSRect(x: 180, y: 530, width: 1400, height: 300), withAttributes: [.font: NSFont.systemFont(ofSize: 32), .foregroundColor: NSColor.darkGray])
-        for i in 0..<30 { (i.isMultiple(of: 2) ? NSColor.systemTeal : NSColor.systemIndigo).setFill(); NSRect(x: CGFloat(920 + i * 18), y: 400, width: 9, height: 100).fill() }
+        draw()
         NSGraphicsContext.restoreGraphicsState()
-        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw EvidenceFailure.bitmap("fixture") }
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw EvidenceFailure.bitmap(label) }
         return try RasterImage(pngData: data)
     }
 
-    private static func syntheticTallImage() throws -> RasterImage {
-        guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 960, pixelsHigh: 2800, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0), let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw EvidenceFailure.bitmap("tall-fixture") }
-        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = context
-        NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 960, height: 2800).fill()
-        for row in 0..<12 {
-            let y = 2600 - row * 210
-            NSColor(calibratedWhite: 0.96, alpha: 1).setFill()
-            NSBezierPath(roundedRect: NSRect(x: 48, y: y, width: 864, height: 170), xRadius: 16, yRadius: 16).fill()
-            ("Scrolling Section #\(row + 1)" as NSString).draw(at: CGPoint(x: 84, y: y + 106), withAttributes: [.font: NSFont.systemFont(ofSize: 34, weight: .semibold), .foregroundColor: NSColor.black])
-            ("Synthetic stitched slice · 1:1 logical width preview" as NSString).draw(at: CGPoint(x: 84, y: y + 50), withAttributes: [.font: NSFont.systemFont(ofSize: 24), .foregroundColor: NSColor.darkGray])
+    /// Crisp 2x document made from local drawing commands, independent of the display.
+    private static func syntheticImage() throws -> RasterImage {
+        try renderBitmap(width: 1800, height: 1240, label: "fixture") {
+            NSColor(calibratedRed: 0.92, green: 0.95, blue: 0.98, alpha: 1).setFill(); NSRect(x: 0, y: 0, width: 1800, height: 1240).fill()
+            NSColor.white.setFill(); NSBezierPath(roundedRect: NSRect(x: 80, y: 140, width: 1640, height: 1000), xRadius: 24, yRadius: 24).fill()
+            ("Traylet · Synthetic workspace" as NSString).draw(at: CGPoint(x: 180, y: 940), withAttributes: [.font: NSFont.systemFont(ofSize: 52, weight: .semibold), .foregroundColor: NSColor.black])
+            ("Capture a clear idea.\nLocal pixels · Native controls · Explicit actions\n合成文档用于框选、标注与高斯模糊验收。" as NSString).draw(in: NSRect(x: 180, y: 530, width: 1400, height: 300), withAttributes: [.font: NSFont.systemFont(ofSize: 32), .foregroundColor: NSColor.darkGray])
+            for i in 0..<30 { (i.isMultiple(of: 2) ? NSColor.systemTeal : NSColor.systemIndigo).setFill(); NSRect(x: CGFloat(920 + i * 18), y: 400, width: 9, height: 100).fill() }
         }
-        NSGraphicsContext.restoreGraphicsState()
-        guard let data = bitmap.representation(using: .png, properties: [:]) else { throw EvidenceFailure.bitmap("tall-fixture") }
-        return try RasterImage(pngData: data)
+    }
+
+    private static func syntheticTallImage() throws -> RasterImage {
+        try renderBitmap(width: 960, height: 2800, label: "tall-fixture") {
+            NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 960, height: 2800).fill()
+            for row in 0..<12 {
+                let y = 2600 - row * 210
+                NSColor(calibratedWhite: 0.96, alpha: 1).setFill()
+                NSBezierPath(roundedRect: NSRect(x: 48, y: y, width: 864, height: 170), xRadius: 16, yRadius: 16).fill()
+                ("Scrolling Section #\(row + 1)" as NSString).draw(at: CGPoint(x: 84, y: y + 106), withAttributes: [.font: NSFont.systemFont(ofSize: 34, weight: .semibold), .foregroundColor: NSColor.black])
+                ("Synthetic stitched slice · 1:1 logical width preview" as NSString).draw(at: CGPoint(x: 84, y: y + 50), withAttributes: [.font: NSFont.systemFont(ofSize: 24), .foregroundColor: NSColor.darkGray])
+            }
+        }
     }
 }
 

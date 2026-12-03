@@ -11,7 +11,6 @@ struct TranslationWorkspaceView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.colorScheme) private var colorScheme
-    @FocusState private var inputFocused: Bool
     static let languages = [("auto", "自动检测"), ("zh-Hans", "简体中文"), ("zh-Hant", "繁體中文"), ("en", "English"), ("ja", "日本語"), ("ko", "한국어"), ("fr", "Français"), ("de", "Deutsch"), ("es", "Español"), ("it", "Italiano"), ("pt", "Português"), ("ru", "Русский"), ("ar", "العربية"), ("hi", "हिन्दी"), ("vi", "Tiếng Việt"), ("th", "ไทย"), ("id", "Bahasa Indonesia"), ("tr", "Türkçe"), ("pl", "Polski"), ("uk", "Українська"), ("nl", "Nederlands")]
 
     private var usesGlass: Bool { appearance.glassActive && !reduceTransparency && contrast != .increased }
@@ -40,13 +39,7 @@ struct TranslationWorkspaceView: View {
         }
         .frame(height: Design.Layout.compactTitlebarHeight)
         .frame(maxWidth: .infinity)
-        .background {
-            if usesGlass {
-                Rectangle().fill(.bar)
-            } else {
-                Rectangle().fill(Design.SolidSurface.toolbar(for: colorScheme))
-            }
-        }
+        .mac27BarBackground()
         .overlay(alignment: .bottom) { Divider() }
     }
 
@@ -99,17 +92,9 @@ struct TranslationWorkspaceView: View {
 
     private var translateActionButton: some View {
         let unavailable = flow.phase == .recognizing || !flow.hasTranslatableContent
-        return Button { controller.startSubmission() } label: {
-            Text(L("翻译")).font(.callout.weight(.semibold)).foregroundStyle(.white).lineLimit(1).fixedSize()
-                .padding(.horizontal, 15).frame(height: 32)
-                .background(Color.accentColor.gradient, in: Capsule())
-                .shadow(color: Color.accentColor.opacity(unavailable ? 0 : 0.25), radius: 4, y: 1)
+        return PrimaryActionCapsuleButton(title: "翻译", disabled: unavailable) {
+            controller.startSubmission()
         }
-        .buttonStyle(.plain)
-        .keyboardShortcut(.return, modifiers: .command)
-        .disabled(unavailable)
-        .opacity(unavailable ? 0.4 : 1)
-        .help(L("翻译") + " ⌘↩")
     }
 
     private var utilityCapsule: some View {
@@ -157,42 +142,19 @@ struct TranslationWorkspaceView: View {
             }
 
             if input, controller.accessibilityNotice {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
-                    Text(L("无法读取选中文本：请在系统设置中允许 Traylet 使用辅助功能，然后重新打开 Traylet。")).font(.caption).fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
+                InlineWarningBanner(message: "无法读取选中文本：请在系统设置中允许 Traylet 使用辅助功能，然后重新打开 Traylet。") {
                     Button(L("打开系统设置")) { controller.openAccessibilitySettings() }.controlSize(.small)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: Design.Radius.control))
             }
 
             if input {
                 TextEditor(text: $flow.input)
                     .font(.body)
                     .scrollContentBackground(.hidden)
-                    .focused($inputFocused)
                     .accessibilityLabel(L("原文输入"))
                     .padding(.horizontal, -5)
                     .onDrop(of: [.fileURL, .image, .png], isTargeted: nil) { providers in
-                        for provider in providers {
-                            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                                    guard let data = item as? Data,
-                                          let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
-                                    Task { @MainActor in controller.handleDroppedImage(from: url) }
-                                }
-                                return true
-                            }
-                            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                                    guard let data else { return }
-                                    Task { @MainActor in controller.handleDroppedImageData(data) }
-                                }
-                                return true
-                            }
-                        }
-                        return false
+                        ImageDrop.handle(providers, onFileURL: controller.handleDroppedImage(from:), onImageData: controller.handleDroppedImageData)
                     }
             } else {
                 ScrollView {

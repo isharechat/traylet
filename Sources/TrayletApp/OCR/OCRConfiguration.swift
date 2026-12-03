@@ -1,8 +1,7 @@
 import Foundation
 import Combine
-import TrayletCore
 
-@MainActor final class OCRConfiguration: ObservableObject {
+@MainActor final class OCRConfiguration: ObservableObject, AIProviderConfiguring {
     @Published var defaultEngine: OCREngineChoice = .vision { didSet { if defaultEngine != oldValue { changed(clearModels: false) } } }
     @Published var autoCopy = false { didSet { if autoCopy != oldValue { changed(clearModels: false) } } }
     @Published var mergeLineBreaks = false { didSet { if mergeLineBreaks != oldValue { changed(clearModels: false) } } }
@@ -86,16 +85,12 @@ import TrayletCore
         loading = false
     }
 
-    var ownAISettings: TranslationAISettings {
+    var effectiveSettings: TranslationAISettings {
         TranslationAISettings(
             endpoint: provider == .openAI ? "https://api.openai.com/v1" : endpoint,
             model: model,
             credential: credential
         )
-    }
-
-    var effectiveSettings: TranslationAISettings {
-        ownAISettings
     }
 
     func effectivePrompt(for preset: OCRAIPreset) -> String {
@@ -107,9 +102,7 @@ import TrayletCore
     }
 
     var localizedStorageRecoveryNotice: String? {
-        guard let storageRecoveryNotice else { return nil }
-        if let recoveryBackupPath { return String(format: L("已恢复默认配置，原文件备份：%@"), recoveryBackupPath) }
-        return L(storageRecoveryNotice)
+        TranslationConfiguration.localizedRecoveryNotice(storageRecoveryNotice, backupPath: recoveryBackupPath)
     }
 
     func feedback(for action: TranslationAIAction) -> TranslationActionFeedback? { actionFeedback[action] }
@@ -138,15 +131,7 @@ import TrayletCore
         do {
             let result = try await client.perform(request)
             guard operationID == request.id, request.settings == effectiveSettings, !Task.isCancelled else { return }
-            switch result {
-            case .models(let items):
-                models = items
-                actionFeedback[.models] = items.isEmpty ? .failure("服务返回空模型列表；可手动填写。") : .success
-            case .connected:
-                actionFeedback[.connection] = .success
-            case .text:
-                actionFeedback[action] = .success
-            }
+            TranslationConfiguration.applyActionResult(result, action: action, models: &models, feedback: &actionFeedback)
         } catch {
             guard operationID == request.id else { return }
             actionFeedback[action] = .failure(TranslationAIFailure.safeMessage(error))
@@ -226,7 +211,7 @@ import TrayletCore
         cancel()
         if clearModels { models = [] }
         guard let storageURL, storageIssue == nil else { return }
-        guard (try? ownAISettings.url(for: .models)) != nil else { return }
+        guard (try? effectiveSettings.url(for: .models)) != nil else { return }
         do {
             let value = Saved(
                 version: 1,

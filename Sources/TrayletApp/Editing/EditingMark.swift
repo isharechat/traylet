@@ -1,5 +1,21 @@
 import AppKit
 
+extension EditingDocument.Handle {
+    @MainActor var resizeCursor: NSCursor {
+        let position: NSCursor.FrameResizePosition = switch self {
+        case .northWest: .topLeft
+        case .north: .top
+        case .northEast: .topRight
+        case .east: .right
+        case .southEast: .bottomRight
+        case .south: .bottom
+        case .southWest: .bottomLeft
+        case .west: .left
+        }
+        return NSCursor.frameResize(position: position, directions: .all)
+    }
+}
+
 enum EditingTool: String, CaseIterable, Identifiable {
     case rectangle, ellipse, line, arrow, pencil, text, number, highlight, blur, redaction
     var id: String { rawValue }

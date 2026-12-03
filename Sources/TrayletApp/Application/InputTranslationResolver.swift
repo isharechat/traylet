@@ -1,5 +1,3 @@
-import AppKit
-
 /// Runs the input-translation shortcut's selection read without activating Traylet first.
 ///
 /// Reading must happen before `present` because presenting activates Traylet and would make the

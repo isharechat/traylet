@@ -45,10 +45,7 @@ import TrayletCore
         aiRecognizer: any OCRAIRecognizing = OCROpenAIClient(),
         writer: any TextOutputWriting = SystemClipboardWriter(),
         speech: any TranslationSpeaking = TranslationLocalSpeech(),
-        presentWindow: @escaping (NSPanel) -> Void = { panel in
-            panel.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        presentWindow: @escaping (NSPanel) -> Void = { FloatingWindow.presentPanel($0) }
     ) {
         self.configuration = configuration
         self.selectedEngine = configuration.defaultEngine
@@ -205,11 +202,7 @@ import TrayletCore
         guard !text.isEmpty else { return }
         let outcome = writer.copyText(text)
         guard !silent else { return }
-        switch outcome {
-        case .copied: notice = "已复制。"
-        case .changed: notice = "剪贴板在复制时发生变化，请重试。"
-        case .failed: notice = "复制失败，请重试；系统剪贴板可能已经清空。"
-        }
+        notice = outcome.textCopyNotice
     }
 
     func clear() {
@@ -303,14 +296,11 @@ import TrayletCore
             phase = .failed("不支持的图片格式或文件已损坏。")
             return
         }
-        let mutable = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(mutable, "public.png" as CFString, 1, nil) else {
+        guard let pngData = cgImage.pngData() else {
             phase = .failed("无法转换图片格式。")
             return
         }
-        CGImageDestinationAddImage(dest, cgImage, nil)
-        guard CGImageDestinationFinalize(dest),
-              let raster = try? RasterImage(pngData: mutable as Data) else {
+        guard let raster = try? RasterImage(pngData: pngData) else {
             phase = .failed("图片尺寸超出安全限制。")
             return
         }
@@ -344,35 +334,22 @@ import TrayletCore
 
     private func ensurePanel() {
         guard panel == nil else { return }
-        let created = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 860, height: 540),
-            styleMask: [.titled, .closable, .resizable],
-            backing: .buffered,
-            defer: false
+        let created = FloatingWindow.makePanel(
+            title: windowTitle,
+            size: NSSize(width: 860, height: 540),
+            minSize: NSSize(width: 560, height: 440),
+            delegate: self,
+            rootView: OCRWorkspaceView(controller: self),
+            onHide: { [weak self] in self?.close() }
         )
-        created.title = windowTitle
-        created.minSize = NSSize(width: 560, height: 440)
-        created.isReleasedWhenClosed = false
-        created.hidesOnDeactivate = false
-        backing = GlassWindowBacking(
-            window: created,
-            content: GlassWindowBacking.hostingView(OCRWorkspaceView(controller: self), fullBleed: true),
-            fullBleedTitlebar: true
-        )
-        created.delegate = self
-        created.center()
-        panel = created
-        dismissal = FloatingWindow.hideOnResignKey(created) { [weak self] in
-            self?.close()
-        }
+        panel = created.panel
+        backing = created.backing
+        dismissal = created.dismissal
     }
 
     private static func errorMessage(for error: Error) -> String {
         if let issue = error as? FeatureIssue {
             return issue.localizedDescription
-        }
-        if let aiFailure = error as? TranslationAIFailure {
-            return aiFailure.localizedDescription
         }
         return TranslationAIFailure.safeMessage(error)
     }

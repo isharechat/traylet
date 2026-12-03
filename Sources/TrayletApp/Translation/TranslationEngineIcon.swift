@@ -36,7 +36,6 @@ enum SVGPaths {
 struct SVGShape: Shape {
     let base: Path
     init(base: Path) { self.base = base }
-    init(path: String) { self.base = SVGPathParser.parse(path) }
     func path(in rect: CGRect) -> Path {
         let scale = min(rect.width, rect.height) / 24
         return base.applying(CGAffineTransform(scaleX: scale, y: scale)).applying(CGAffineTransform(translationX: rect.midX - 12 * scale, y: rect.midY - 12 * scale))

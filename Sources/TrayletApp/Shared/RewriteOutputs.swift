@@ -1,7 +1,56 @@
 import AppKit
+import ImageIO
 import TrayletCore
+import UniformTypeIdentifiers
 
-enum CopyOutcome: Equatable, Sendable { case copied, changed, failed }
+enum CopyOutcome: Equatable, Sendable {
+    case copied, changed, failed
+
+    var textCopyNotice: String {
+        switch self {
+        case .copied: "已复制。"
+        case .changed: "剪贴板在复制时发生变化，请重试。"
+        case .failed: "复制失败，请重试；系统剪贴板可能已经清空。"
+        }
+    }
+}
+
+extension CGImage {
+    nonisolated func pngData() -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, self, nil)
+        guard CGImageDestinationFinalize(destination) else { return nil }
+        return data as Data
+    }
+}
+
+enum ImageDrop {
+    static func handle(
+        _ providers: [NSItemProvider],
+        onFileURL: @escaping @MainActor (URL) -> Void,
+        onImageData: @escaping @MainActor (Data) -> Void
+    ) -> Bool {
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    guard let data = item as? Data,
+                          let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                    Task { @MainActor in onFileURL(url) }
+                }
+                return true
+            }
+            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
+                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
+                    guard let data else { return }
+                    Task { @MainActor in onImageData(data) }
+                }
+                return true
+            }
+        }
+        return false
+    }
+}
 
 @MainActor protocol TextOutputWriting {
     func copyText(_ text: String) -> CopyOutcome

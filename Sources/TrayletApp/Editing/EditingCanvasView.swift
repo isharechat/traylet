@@ -295,14 +295,7 @@ import SwiftUI
         if let preview {
             if preview.tool == .blur {
                 // Outline only: a fill here would wash out the colors of shapes already drawn under the brush.
-                let diameter = max(8,min(60,preview.style.brushSize))
-                let outline: CGPath
-                if preview.points.count == 1, let p = preview.points.first { outline = CGPath(ellipseIn:CGRect(x:p.x-diameter/2,y:p.y-diameter/2,width:diameter,height:diameter),transform:nil) }
-                else {
-                    let line = CGMutablePath(); line.addLines(between:preview.points)
-                    outline = line.copy(strokingWithWidth:diameter,lineCap:.round,lineJoin:.round,miterLimit:1)
-                }
-                context.addPath(outline); context.setStrokeColor(NSColor.white.cgColor); context.setLineWidth(2); context.strokePath()
+                context.addPath(EditingRenderer.blurPath(for: preview)); context.setStrokeColor(NSColor.white.cgColor); context.setLineWidth(2); context.strokePath()
             } else if preview.tool != .highlight { EditingRenderer.drawLive(preview,in:context,bounds:local) }
         }
         if let mark = session.document.selectedMark, session.tool == mark.tool, mark.id != textTarget {
@@ -347,7 +340,7 @@ import SwiftUI
         return CGRect(origin:point,size:size)
     }
     private func handles(_ r:CGRect) -> [(EditingDocument.Handle,CGPoint)] {
-        [(.northWest,CGPoint(x:r.minX,y:r.minY)),(.north,CGPoint(x:r.midX,y:r.minY)),(.northEast,CGPoint(x:r.maxX,y:r.minY)),(.east,CGPoint(x:r.maxX,y:r.midY)),(.southEast,CGPoint(x:r.maxX,y:r.maxY)),(.south,CGPoint(x:r.midX,y:r.maxY)),(.southWest,CGPoint(x:r.minX,y:r.maxY)),(.west,CGPoint(x:r.minX,y:r.midY))]
+        EditingDocument.Handle.points(for: r)
     }
     /// Enlarges only interaction geometry, never the selection or output pixels.
     private func interactionRect(_ r:CGRect) -> CGRect {
@@ -388,7 +381,7 @@ import SwiftUI
                 guard let tool = session.tool, !selectingForTranslation else { drag = .move(p,r); return }
                 let local = CGPoint(x:p.x-r.minX,y:p.y-r.minY)
                 if tool == .text {
-                    let existing = session.document.marks.reversed().first { $0.tool == .text && EditingTextLayout.contains(local,mark:$0,in:CGRect(origin:.zero,size:r.size)) }
+                    let existing = hitEditableMark(at: local, tool: .text, in: r)
                     session.selectObject(existing?.id)
                     if let existing {
                         if event.clickCount >= 2 { beginText(at:existing.points[0],existing:existing) }
@@ -397,7 +390,7 @@ import SwiftUI
                     needsDisplay = true; return
                 }
                 if tool == .number || tool == .arrow {
-                    let existing = session.document.marks.reversed().first { $0.tool == tool && EditingObjectGeometry.contains(local,mark:$0,viewScale:session.viewport.scale) }
+                    let existing = hitEditableMark(at: local, tool: tool, in: r)
                     session.selectObject(existing?.id)
                     if existing != nil, let token = session.document.beginObjectEdit(.move) {
                         drag = .object(p,token); needsDisplay = true; return
@@ -525,7 +518,7 @@ import SwiftUI
         if overBars(p) { return .arrow }
         switch drag {
         case .pan: return .closedHand
-        case .resize(let handle, _): return Self.cursor(for:handle)
+        case .resize(let handle, _): return handle.resizeCursor
         case .move, .object: return .closedHand
         case .selection, .mark: return .crosshair
         case nil: break
@@ -533,33 +526,24 @@ import SwiftUI
         if holdingSpace { return .openHand }
         guard let selection = session.document.selection else { return .crosshair }
         let r = session.viewport.viewRect(selection)
-        if let handle = hitHandle(p,selection:r) { return Self.cursor(for:handle) }
+        if let handle = hitHandle(p,selection:r) { return handle.resizeCursor }
         if (r.width < 32 || r.height < 32), (session.tool == nil || selectingForTranslation), interactionRect(r).contains(p) { return .openHand }
         guard r.contains(p) else { return .arrow }
         if selectingForTranslation { return .openHand }
-        if session.tool == .text {
-            let p = session.viewport.canvasPoint(p), local = CGPoint(x:p.x-selection.minX,y:p.y-selection.minY)
-            if session.document.marks.reversed().contains(where:{ $0.tool == .text && EditingTextLayout.contains(local,mark:$0,in:CGRect(origin:.zero,size:selection.size)) }) { return .openHand }
-        }
-        if let tool = session.tool, tool == .number || tool == .arrow {
-            let local = session.viewport.canvasPoint(p)
-            if session.document.marks.reversed().contains(where:{ $0.tool == tool && EditingObjectGeometry.contains(CGPoint(x:local.x-selection.minX,y:local.y-selection.minY),mark:$0,viewScale:session.viewport.scale) }) { return .openHand }
+        if let tool = session.tool, tool == .text || tool == .number || tool == .arrow {
+            let canvasPoint = session.viewport.canvasPoint(p)
+            let local = CGPoint(x: canvasPoint.x - selection.minX, y: canvasPoint.y - selection.minY)
+            if hitEditableMark(at: local, tool: tool, in: selection) != nil { return .openHand }
         }
         switch session.tool { case nil: return .openHand; case .text: return .iBeam; default: return .crosshair }
     }
-    private static func cursor(for handle:EditingDocument.Handle) -> NSCursor {
-        let position: NSCursor.FrameResizePosition
-        switch handle {
-        case .northWest: position = .topLeft
-        case .north: position = .top
-        case .northEast: position = .topRight
-        case .east: position = .right
-        case .southEast: position = .bottomRight
-        case .south: position = .bottom
-        case .southWest: position = .bottomLeft
-        case .west: position = .left
+    private func hitEditableMark(at local: CGPoint, tool: EditingTool, in selection: CGRect) -> EditingMark? {
+        session.document.marks.reversed().first { mark in
+            guard mark.tool == tool else { return false }
+            return tool == .text
+                ? EditingTextLayout.contains(local, mark: mark, in: CGRect(origin: .zero, size: selection.size))
+                : EditingObjectGeometry.contains(local, mark: mark, viewScale: session.viewport.scale)
         }
-        return NSCursor.frameResize(position:position,directions:.all)
     }
     override func keyDown(with event:NSEvent) {
         // Text views (including a field editor in tool options) retain their own shortcuts and IME.
@@ -679,12 +663,18 @@ import SwiftUI
         if let token = textToken { return session.document.isObjectEditActive(token) }
         return textRevision == session.document.objectContextRevision
     }
-    func cancelText() {
-        guard let text = editor else { return }
+    private func tearDownTextEditor() -> (EditingTextView, EditingDocument.ObjectEditToken?)? {
+        guard let text = editor else { return nil }
+        let token = textToken
         editor = nil; text.onFinish = nil; text.onCancel = nil
         textForeground?.drawContents = nil; textForeground?.removeFromSuperview(); textForeground = nil
-        if let token = textToken, session.document.isObjectEditActive(token) { session.document.cancelObjectEdit() }
-        textToken = nil; textTarget = nil; session.isEditingText = false; session.didEndTextEditing()
+        textToken = nil; textTarget = nil; session.isEditingText = false
+        return (text, token)
+    }
+    func cancelText() {
+        guard let (text, token) = tearDownTextEditor() else { return }
+        if let token, session.document.isObjectEditActive(token) { session.document.cancelObjectEdit() }
+        session.didEndTextEditing()
         text.removeFromSuperview(); if window?.firstResponder === text { window?.makeFirstResponder(self) }
         needsDisplay = true
     }
@@ -692,10 +682,9 @@ import SwiftUI
         guard let text = editor else { return true }
         guard textContextIsValid else { cancelText(); return true }
         guard !text.hasMarkedText() else { session.message = "请先完成文字输入。"; return false }
-        let value = text.string, token = textToken
-        editor = nil; text.onFinish = nil; text.onCancel = nil
-        textForeground?.drawContents = nil; textForeground?.removeFromSuperview(); textForeground = nil
-        textToken = nil; textTarget = nil; session.isEditingText = false; session.message = ""
+        let value = text.string
+        guard let (_, token) = tearDownTextEditor() else { return true }
+        session.message = ""
         if let token {
             _ = session.document.textObject(token,text:value); _ = session.document.commitObjectEdit(token)
         } else if !value.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {

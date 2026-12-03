@@ -18,10 +18,6 @@ enum TranslationCredential: String, Sendable {
     private let vault: LocalEncryptedCredentialVault
     private let service: String
 
-    convenience init(directory: URL, service: String = "local.traylet.app.translation") {
-        self.init(vault: LocalEncryptedCredentialVault(directory: directory), service: service)
-    }
-
     init(vault: LocalEncryptedCredentialVault, service: String = "local.traylet.app.translation") {
         self.vault = vault
         self.service = service

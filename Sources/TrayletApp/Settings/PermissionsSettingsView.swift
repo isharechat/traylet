@@ -38,18 +38,14 @@ struct PermissionsSettingsView: View {
     private func row(_ kind: PermissionKind) -> some View {
         let granted = kind == .screenRecording ? status.screenRecordingGranted : status.accessibilityGranted
         return PermissionRow(symbol: kind.symbol, title: kind.title(english: english), detail: kind.detail(english: english), granted: granted, verticalPadding: 2) {
-            if granted {
-                Button(text("打开系统设置", "Open System Settings")) {
-                    if kind == .screenRecording { status.openScreenRecordingSettings() } else { status.openAccessibilitySettings() }
-                }.controlSize(.small)
-            } else {
+            if !granted {
                 Button(text("请求权限", "Request Permission")) {
                     if kind == .screenRecording { status.requestScreenRecording() } else { status.requestAccessibility() }
                 }.buttonStyle(.borderedProminent).controlSize(.small)
-                Button(text("打开系统设置", "Open System Settings")) {
-                    if kind == .screenRecording { status.openScreenRecordingSettings() } else { status.openAccessibilitySettings() }
-                }.controlSize(.small)
             }
+            Button(text("打开系统设置", "Open System Settings")) {
+                if kind == .screenRecording { status.openScreenRecordingSettings() } else { status.openAccessibilitySettings() }
+            }.controlSize(.small)
         }
     }
 }

@@ -1,5 +1,4 @@
 import Foundation
-import TrayletCore
 
 struct OCRAIRequest: Equatable, Sendable {
     let settings: TranslationAISettings
@@ -25,14 +24,6 @@ struct OCROpenAIClient: OCRAIRecognizing {
             throw TranslationAIFailure.oversized
         }
 
-        var request = URLRequest(url: url, timeoutInterval: 45)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if !operation.settings.credential.isEmpty {
-            request.setValue("Bearer " + operation.settings.credential, forHTTPHeaderField: "Authorization")
-        }
-
         let dataURI = "data:image/png;base64," + operation.imageData.base64EncodedString()
         let userContent: [[String: Any]] = [
             ["type": "text", "text": "Please recognize the content in this image."],
@@ -46,23 +37,17 @@ struct OCROpenAIClient: OCRAIRecognizing {
                 ["role": "user", "content": userContent]
             ]
         ]
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let request = try TranslationOpenAIClient.makeJSONRequest(
+            url: url,
+            credential: operation.settings.credential,
+            timeout: 45,
+            body: body
+        )
 
         let (data, response) = try await transport.send(request)
         try Task.checkCancellation()
-        switch response.statusCode {
-        case 200...299: break
-        case 300...399: throw TranslationAIFailure.redirected
-        case 401, 403: throw TranslationAIFailure.unauthorized
-        case 429: throw TranslationAIFailure.rateLimited
-        default: throw TranslationAIFailure.server
-        }
-
-        guard data.count <= TranslationURLTransport.maximumResponseBytes else {
-            throw TranslationAIFailure.oversized
-        }
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let choices = object["choices"] as? [[String: Any]],
+        let object = try TranslationOpenAIClient.decodeJSONResponse(data, response)
+        guard let choices = object["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any] else {
             throw TranslationAIFailure.malformed
         }

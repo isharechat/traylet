@@ -44,9 +44,8 @@ import Combine
     private var favoritesNeedPersistence = false
     /// Local per-item decisions made before the separate favorites snapshot returns.
     private var pendingFavoriteDigests: Set<String> = []
-    private enum BodyState { case unloaded, initialized, explicitlyCleared }
     // An empty view before startup finishes is not an authoritative empty archive.
-    private var bodyState: BodyState = .unloaded
+    private var bodyReady = false
     private var historyNeedsPersistence = false
     private var needsBudgetPrune = true
     private var nextExpirationCheck: Date?
@@ -111,14 +110,14 @@ import Combine
                     }
                     // Keep a favorite prefix even if the separate favorites file cannot be read.
                     entries = restored.filter(\.favorite) + restored.filter { !$0.favorite }
-                    bodyState = .initialized; needsBudgetPrune = true; prune()
+                    bodyReady = true; needsBudgetPrune = true; prune()
                     if historyNeedsPersistence || settingsToken != settingsRevision || favoritesToken != favoritesRevision || !pendingFavoriteDigests.isEmpty {
                         await persist()
                     }
                 }
             } catch { message = "本机历史无法读取，已隔离或暂停保存。可清空后重新开始。" }
         } else {
-            bodyState = .initialized
+            bodyReady = true
         }
         await loadFavorites(token: token)
         reconcileVisibleSelection()
@@ -251,7 +250,7 @@ import Combine
         if historyNeedsPersistence { await persist() }
     }
     static let favoritesLimit = ClipboardArchive.favoritesLimit
-    var orderedFavoriteIDs: [UUID] { entries.filter(\.favorite).map(\.id) }
+    var orderedFavoriteIDs: [UUID] { entries.prefix(while: \.favorite).map(\.id) }
     /// Reorders the complete favorite set. A failed save keeps the intended order in memory.
     @discardableResult func reorderFavorites(_ ids: [UUID]) async -> Bool {
         let current = orderedFavoriteIDs
@@ -261,8 +260,9 @@ import Combine
             let saved = await persistFavorites()
             return saved && orderedFavoriteIDs == ids
         }
-        let favorites = Dictionary(uniqueKeysWithValues: entries.filter(\.favorite).map { ($0.id, $0) })
-        entries = ids.compactMap { favorites[$0] } + entries.filter { !$0.favorite }
+        let favoritePrefix = entries.prefix(while: \.favorite)
+        let favorites = Dictionary(uniqueKeysWithValues: favoritePrefix.map { ($0.id, $0) })
+        entries = ids.compactMap { favorites[$0] } + entries.dropFirst(favoritePrefix.count)
         let saved = await persistFavorites()
         return saved && orderedFavoriteIDs == ids
     }
@@ -270,7 +270,7 @@ import Combine
     func toggleFavorite(_ id: UUID) async {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         if !entries[index].favorite {
-            let saved = entries.filter(\.favorite)
+            let saved = entries.prefix(while: \.favorite)
             guard saved.count < Self.favoritesLimit, saved.reduce(0, { $0 + $1.byteCount }) + entries[index].byteCount <= ClipboardPolicy.totalBytes else {
                 message = "收藏已达上限（200 条或 32 MiB），请先取消部分收藏。"; return
             }
@@ -280,7 +280,7 @@ import Combine
         if !favoritesLoaded { pendingFavoriteDigests.insert(entry.digest) }
         if entry.favorite {
             // A new pin joins the end of the manually ordered favorites.
-            entries.insert(entry, at: entries.filter(\.favorite).count)
+            entries.insert(entry, at: entries.prefix(while: \.favorite).count)
         } else {
             let position = entries.firstIndex { !$0.favorite && $0.capturedAt < entry.capturedAt } ?? entries.endIndex
             entries.insert(entry, at: position)
@@ -289,7 +289,7 @@ import Combine
         reconcileVisibleSelection()
         await persistFavorites(); await persist()
     }
-    var hasFavorites: Bool { entries.contains(where: \.favorite) }
+    var hasFavorites: Bool { entries.first?.favorite == true }
     func requestDeletion(_ id: UUID) { pendingDeletionID = entries.contains(where: { $0.id == id }) ? id : nil }
     func cancelDeletion() { pendingDeletionID = nil }
     func confirmDeletion() async {
@@ -328,7 +328,7 @@ import Combine
     }
     func clear() async {
         persistenceRevision &+= 1; entries = entries.filter(\.favorite); selectedID = nil; selfGeneration = nil
-        bodyState = .explicitlyCleared
+        bodyReady = true
         historyNeedsPersistence = false; needsBudgetPrune = true
         nextExpirationCheck = nil; newestNonFavoriteCapture = nil
         pendingDeletionID = nil
@@ -372,7 +372,7 @@ import Combine
         if favoritesNeedPersistence && favoritesLoaded { await persistFavorites() }
         if historyNeedsPersistence { await persist() }
         guard token == lifecycle else { return }
-        entries = []; selectedID = nil; pendingDeletionID = nil; bodyState = .unloaded
+        entries = []; selectedID = nil; pendingDeletionID = nil; bodyReady = false
         favoritesLoaded = archive == nil
         favoritesNeedPersistence = false
         historyNeedsPersistence = false
@@ -421,7 +421,7 @@ import Combine
         }
     }
     private func persist() async {
-        guard bodyState != .unloaded, let archive else { return }
+        guard bodyReady, let archive else { return }
         revision &+= 1; let version = revision
         // Persist ordinary history separately from favorites.json so favorites' own 200-item/32 MiB budget never collides with archive.json.
         let snapshot = entries.filter { !$0.favorite }

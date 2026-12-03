@@ -15,6 +15,7 @@ import UniformTypeIdentifiers
     var isOpen: Bool { panel != nil }
     var windowLevel: NSWindow.Level? { panel?.level }
     func closeFloatingPanels() { floating.closeAll() }
+    func restoreFloatingPanels() { floating.restorePanelsIfNeeded() }
 
     /// AppKit can order a panel out without closing it, for example when the app is hidden
     /// or deactivated. The retained canvas is no longer interactive, so release it before
@@ -31,13 +32,7 @@ import UniformTypeIdentifiers
         let session = EditingSession(image:image,decoded:decoded,canvas:geometry.canvasSize,fullScreen:true,writer:writer)
         session.viewport.fit(CGRect(origin:.zero,size:geometry.canvasSize),in:CGRect(origin:.zero,size:geometry.contentSize),canvas:geometry.canvasSize)
         let view = EditingCanvasView(session:session,selectingForTranslation:false)
-        let window = EditingPanel(contentRect:CGRect(origin:.zero,size:geometry.contentSize),styleMask:[.titled,.closable],backing:.buffered,defer:false)
-        window.setFrameOrigin(CGPoint(x:availableFrame.midX-window.frame.width/2,y:availableFrame.midY-window.frame.height/2))
-        window.title = L("编辑图片")
-        window.isReleasedWhenClosed = false; window.level = .normal
-        window.isFloatingPanel = false; window.hidesOnDeactivate = false
-        window.backgroundColor = .windowBackgroundColor; window.isOpaque = true; window.hasShadow = true
-        window.acceptsMouseMovedEvents = true; window.delegate = self
+        let window = makeStandardPanel(contentSize: geometry.contentSize, styleMask: [.titled, .closable], title: L("编辑图片"), availableFrame: availableFrame)
         mount(view,in:window)
         return true
     }
@@ -49,16 +44,21 @@ import UniformTypeIdentifiers
         let session = EditingSession(pixels:pixels,canvas:geometry.canvasSize,fullScreen:true,writer:writer)
         session.viewport.fitWidthTop(in:geometry.viewportFitRect,canvas:geometry.canvasSize)
         let view = EditingCanvasView(session:session,selectingForTranslation:false,scrollableTallMode:true)
-        let window = EditingPanel(contentRect:CGRect(origin:.zero,size:geometry.contentSize),styleMask:[.titled,.closable,.resizable],backing:.buffered,defer:false)
+        let window = makeStandardPanel(contentSize: geometry.contentSize, styleMask: [.titled, .closable, .resizable], title: L("滚动截图") + " · \(pixels.width) × \(pixels.height)", availableFrame: availableFrame)
         window.minSize = CGSize(width:320,height:260)
-        window.setFrameOrigin(CGPoint(x:availableFrame.midX-window.frame.width/2,y:availableFrame.midY-window.frame.height/2))
-        window.title = L("滚动截图") + " · \(pixels.width) × \(pixels.height)"
+        mount(view,in:window)
+        return true
+    }
+
+    private func makeStandardPanel(contentSize: CGSize, styleMask: NSWindow.StyleMask, title: String, availableFrame: CGRect) -> EditingPanel {
+        let window = EditingPanel(contentRect: CGRect(origin: .zero, size: contentSize), styleMask: styleMask, backing: .buffered, defer: false)
+        window.setFrameOrigin(CGPoint(x: availableFrame.midX - window.frame.width / 2, y: availableFrame.midY - window.frame.height / 2))
+        window.title = title
         window.isReleasedWhenClosed = false; window.level = .normal
         window.isFloatingPanel = false; window.hidesOnDeactivate = false
         window.backgroundColor = .windowBackgroundColor; window.isOpaque = true; window.hasShadow = true
         window.acceptsMouseMovedEvents = true; window.delegate = self
-        mount(view,in:window)
-        return true
+        return window
     }
 
     init(writer: any ImageOutputWriting = SystemClipboardWriter(),
@@ -177,31 +177,55 @@ import UniformTypeIdentifiers
             canvas.session.message = "无法合成截图；请重新框选。"
             return
         }
-        floating.present(cgImage: cgImage, initialFrame: floatRect(selection: selection, window: panel, canvas: canvas))
+        let targetScreen = panel.screen ?? NSScreen.main
+        let frame = Self.floatRect(
+            selection: selection,
+            contentRect: panel.contentRect(forFrameRect: panel.frame),
+            viewport: canvas.session.viewport,
+            screenFrame: targetScreen?.frame,
+            visibleFrame: targetScreen?.visibleFrame,
+            windowFrame: panel.frame,
+            scrollableTallMode: canvas.scrollableTallMode
+        )
+        // Close the `.screenSaver` editor and restore previous app focus before presenting the sticker
+        // so the deactivation transition cannot demote or hide the new floating panel.
         cancel()
+        floating.present(cgImage: cgImage, initialFrame: frame)
     }
 
     /// Maps the canvas selection back onto the screen so the floating window lands exactly where
     /// the capture region was, at its on-screen size (fitted cleanly within the screen for tall captures).
-    private func floatRect(selection: CGRect, window: NSWindow, canvas: EditingCanvasView) -> CGRect {
-        let content = window.contentRect(forFrameRect: window.frame)
-        if canvas.scrollableTallMode {
-            let screenVisible = (window.screen ?? NSScreen.main)?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
+    static func floatRect(
+        selection: CGRect,
+        contentRect: CGRect,
+        viewport: EditingViewport,
+        screenFrame: CGRect?,
+        visibleFrame: CGRect?,
+        windowFrame: CGRect,
+        scrollableTallMode: Bool
+    ) -> CGRect {
+        if scrollableTallMode {
+            let screenVisible = visibleFrame ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
             let maxW = max(120, screenVisible.width * 0.8)
             let maxH = max(120, screenVisible.height * 0.85)
             let ratio = min(1, min(maxW / max(1, selection.width), maxH / max(1, selection.height)))
-            let width = max(FloatingImageZoom.minimumSize.width, selection.width * ratio)
-            let height = max(FloatingImageZoom.minimumSize.height, selection.height * ratio)
+            let size = FloatingImageZoom.clampedSize(CGSize(width: selection.width * ratio, height: selection.height * ratio))
             return CGRect(
-                x: window.frame.midX - width / 2,
-                y: max(screenVisible.minY + 16, min(screenVisible.maxY - height - 16, window.frame.midY - height / 2)),
-                width: width,
-                height: height
+                x: max(screenVisible.minX + 16, min(screenVisible.maxX - size.width - 16, windowFrame.midX - size.width / 2)),
+                y: max(screenVisible.minY + 16, min(screenVisible.maxY - size.height - 16, windowFrame.midY - size.height / 2)),
+                width: size.width,
+                height: size.height
             )
         }
-        let originX = window.frame.minX + content.minX + selection.minX
-        let originY = window.frame.minY + content.minY + content.height - selection.maxY
-        return CGRect(x: originX, y: originY, width: selection.width, height: selection.height)
+        // `NSWindow.contentRect(forFrameRect:)` is already in global screen coordinates.
+        let viewRect = viewport.viewRect(selection)
+        let size = FloatingImageZoom.clampedSize(viewRect.size)
+        var origin = CGPoint(x: contentRect.minX + viewRect.minX, y: contentRect.maxY - viewRect.maxY)
+        if let bounds = screenFrame, bounds.width > 0, bounds.height > 0 {
+            origin.x = size.width <= bounds.width ? max(bounds.minX, min(bounds.maxX - size.width, origin.x)) : bounds.minX
+            origin.y = size.height <= bounds.height ? max(bounds.minY, min(bounds.maxY - size.height, origin.y)) : bounds.minY
+        }
+        return CGRect(origin: origin, size: size)
     }
 }
 

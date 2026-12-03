@@ -88,7 +88,8 @@ extension NSPasteboard: PasteboardBacking {
             guard let script = NSAppleScript(source: source) else { return }
             let result = script.executeAndReturnError(&error)
             guard error == nil else { return }
-            output = result.stringValue?.nilIfEmpty
+            let value = result.stringValue
+            output = value?.isEmpty == false ? value : nil
         }
         return output
     }
@@ -253,26 +254,25 @@ extension NSPasteboard: PasteboardBacking {
         })
     }
 
+    private static func copyAttribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+        return value
+    }
+
     static func frontmostCopyAction() -> CopyAction? {
         guard AccessibilitySelectedText.isTrusted,
               let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
               pid != ProcessInfo.processInfo.processIdentifier else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.5)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        guard let value = copyAttribute(app, kAXMenuBarAttribute),
+              CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
         let menuBar = value as! AXUIElement
         guard let item = findCopyItem(in: menuBar) else { return nil }
-        return CopyAction(enabled: isEnabled(item), press: {
+        return CopyAction(enabled: (copyAttribute(item, kAXEnabledAttribute) as? NSNumber)?.boolValue == true, press: {
             AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
         })
-    }
-
-    private static func isEnabled(_ element: AXUIElement) -> Bool {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXEnabledAttribute as CFString, &value) == .success else { return false }
-        return (value as? NSNumber)?.boolValue == true
     }
 
     /// Locates Copy by its command equivalent (C, no extra modifiers). This is an inherent
@@ -280,44 +280,23 @@ extension NSPasteboard: PasteboardBacking {
     /// in which case the chain falls through to the simulated ⌘C shortcut.
     private static func findCopyItem(in element: AXUIElement) -> AXUIElement? {
         var visited = 0
-        func children(of element: AXUIElement) -> [AXUIElement] {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success,
-                  let value, CFGetTypeID(value) == CFArrayGetTypeID() else { return [] }
-            return (value as? [AXUIElement]) ?? []
-        }
-        func role(_ element: AXUIElement) -> String? {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &value) == .success,
-                  let string = AccessibilitySelectedText.text(from: value) else { return nil }
-            return string
-        }
-        func commandChar(_ element: AXUIElement) -> String? {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXMenuItemCmdCharAttribute as CFString, &value) == .success,
-                  let string = AccessibilitySelectedText.text(from: value) else { return nil }
-            return string
-        }
-        func commandModifiers(_ element: AXUIElement) -> Int {
-            var value: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXMenuItemCmdModifiersAttribute as CFString, &value) == .success else { return -1 }
-            return (value as? NSNumber)?.intValue ?? -1
-        }
         func search(_ element: AXUIElement) -> AXUIElement? {
             visited += 1
             guard visited <= 512 else { return nil }
-            if role(element) == "AXMenuItem", commandChar(element) == "C", commandModifiers(element) == 0 {
+            if AccessibilitySelectedText.text(from: copyAttribute(element, kAXRoleAttribute)) == "AXMenuItem",
+               AccessibilitySelectedText.text(from: copyAttribute(element, kAXMenuItemCmdCharAttribute)) == "C",
+               (copyAttribute(element, kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue == 0 {
                 return element
             }
-            for child in children(of: element) {
-                if let found = search(child) { return found }
+            if let value = copyAttribute(element, kAXChildrenAttribute),
+               CFGetTypeID(value) == CFArrayGetTypeID(),
+               let children = value as? [AXUIElement] {
+                for child in children {
+                    if let found = search(child) { return found }
+                }
             }
             return nil
         }
         return search(element)
     }
-}
-
-private extension String {
-    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

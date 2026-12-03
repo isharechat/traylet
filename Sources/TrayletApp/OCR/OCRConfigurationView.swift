@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import TrayletCore
 
 struct OCRConfigurationView: View {
     @ObservedObject var configuration: OCRConfiguration
@@ -47,20 +46,7 @@ struct OCRConfigurationView: View {
                 }
             }
 
-            if configuration.storageIssue != nil || configuration.storageRecoveryNotice != nil {
-                Section {
-                    if let issue = configuration.storageIssue {
-                        Label(L(issue), systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-                        Button(L("备份并恢复默认配置")) {
-                            configuration.requestStorageRecovery()
-                            showsStorageRecovery = configuration.storageRecoveryRequested
-                        }
-                    }
-                    if let notice = configuration.storageRecoveryNotice {
-                        Text(configuration.localizedStorageRecoveryNotice ?? notice).textSelection(.enabled)
-                    }
-                }
-            }
+            ConfigStorageRecoverySection(configuration: configuration, showsRecovery: $showsStorageRecovery)
         }
         .formStyle(.grouped)
         .onDisappear { flushDrafts(); configuration.cancel() }
@@ -71,12 +57,11 @@ struct OCRConfigurationView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             flushDrafts()
         }
-        .alert(L("备份并恢复默认配置？"), isPresented: $showsStorageRecovery) {
-            Button(L("取消"), role: .cancel) { configuration.cancelStorageRecovery() }
-            Button(L("备份并恢复")) { configuration.confirmStorageRecovery() }
-        } message: {
-            Text(L("将保留当前 v2 配置文件的独立备份，恢复默认 OCR 设置，并清除本机加密保存的 OCR API Key。"))
-        }
+        .configStorageRecoveryAlert(
+            for: configuration,
+            isPresented: $showsStorageRecovery,
+            message: "将保留当前 v2 配置文件的独立备份，恢复默认 OCR 设置，并清除本机加密保存的 OCR API Key。"
+        )
     }
 
     private func engineRow(_ engine: OCREngineChoice) -> some View {
@@ -121,29 +106,16 @@ struct OCRConfigurationView: View {
 
     @ViewBuilder
     private var aiConfiguration: some View {
-        Picker(L("提供商"), selection: $configuration.provider) {
-            ForEach(TranslationAIProvider.allCases) { Text(L($0.title)).tag($0) }
-        }
-        TextField(L("服务地址"), text: debouncedBinding($endpointDraft), prompt: Text(verbatim: "https://example.com/v1"))
-            .disabled(configuration.provider == .openAI)
-            .onSubmit { flushDrafts() }
-            .help(L("本机 HTTP 仅支持 localhost、127.0.0.1 或 ::1"))
-        AIModelComboField(
+        AIProviderConfigFields(
+            configuration: configuration,
+            endpoint: debouncedBinding($endpointDraft),
             model: debouncedBinding($modelDraft),
-            models: configuration.models,
-            showsPicker: $showsModelPicker,
-            focused: $modelFieldFocused,
-            identifier: "ocr.model-list",
+            credential: debouncedBinding($credentialDraft),
+            showsModelPicker: $showsModelPicker,
+            modelFieldFocused: $modelFieldFocused,
+            identifierPrefix: "ocr",
             onCommit: flushDrafts
         )
-        .onChange(of: configuration.models) { _, models in
-            showsModelPicker = !models.isEmpty
-        }
-        .onChange(of: configuration.feedback(for: .models)) { _, feedback in
-            if case .success? = feedback, !configuration.models.isEmpty { showsModelPicker = true }
-        }
-        SecureField(L("API Key"), text: debouncedBinding($credentialDraft), prompt: Text(L("本机加密保存")))
-            .onSubmit { flushDrafts() }
         Picker(L("默认模式"), selection: $configuration.preset) {
             ForEach(OCRAIPreset.allCases) { preset in
                 Text(L(preset.title)).tag(preset)
@@ -166,51 +138,13 @@ struct OCRConfigurationView: View {
                 PromptTextEditor(text: debouncedBinding($promptDraft), placeholder: L("留空使用默认提示词"))
             }
         }
-        HStack(spacing: 8) {
-            Spacer()
-            AISettingsActionButton(
-                isRunning: configuration.isRunning(.models),
-                feedback: configuration.feedback(for: .models),
-                isBusy: configuration.isBusy,
-                idle: "获取模型",
-                running: "获取中…",
-                success: "获取成功",
-                failure: "获取失败",
-                help: "向当前服务地址请求模型列表，不发送原文、截图或剪贴板。",
-                identifier: "ocr.fetch-models"
-            ) {
-                flushDrafts()
-                modelFieldFocused = true
-                configuration.runSettingsAction(.models)
-            }
-            AISettingsActionButton(
-                isRunning: configuration.isRunning(.connection),
-                feedback: configuration.feedback(for: .connection),
-                isBusy: configuration.isBusy,
-                idle: "测试连接",
-                running: "测试中…",
-                success: "连接成功",
-                failure: "连接失败",
-                help: "请求当前服务的模型列表，不发送原文、截图或剪贴板。",
-                identifier: "ocr.test-connection"
-            ) {
-                flushDrafts()
-                configuration.runSettingsAction(.connection)
-            }
+        AIConfigActionRow(configuration: configuration, identifierPrefix: "ocr", onCommit: flushDrafts) {
+            modelFieldFocused = true
         }
     }
 
     private func debouncedBinding(_ draft: Binding<String>) -> Binding<String> {
-        Binding(get: { draft.wrappedValue }, set: { next in
-            guard draft.wrappedValue != next else { return }
-            draft.wrappedValue = next
-            debounceTask?.cancel()
-            debounceTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled else { return }
-                flushDrafts()
-            }
-        })
+        debouncedDraftBinding(draft, task: $debounceTask, commit: flushDrafts)
     }
 
     private func flushDrafts() {

@@ -39,13 +39,9 @@ import SwiftUI
         self.onRequestQuitForUpdate = onRequestQuitForUpdate
         self.localization = localization
     }
-    @ObservedObject private var appearance = AppearanceState.shared
     @StateObject private var permissionStatus = PermissionStatus()
     @State private var confirmPreferenceRecovery = false
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     private var english: Bool { localization.english }
-    private var usesGlass: Bool { appearance.glassActive && !reduceTransparency && contrast != .increased }
     private func text(_ chinese: String, _ english: String) -> String { self.english ? english : chinese }
     var body: some View {
         GeometryReader { geometry in
@@ -274,31 +270,17 @@ import SwiftUI
 
     @ViewBuilder
     private var updateStatusRow: some View {
-        let updateHelp = text("仅从 GitHub Releases (api.github.com) 只读查询版本信息与校验文件，不上传任何本机数据。",
-                              "Queries GitHub Releases (api.github.com) read-only for version metadata and checksums. No local data is uploaded.")
         switch updater.state {
         case .idle:
-            LabeledContent(text("检查更新", "Updates")) {
-                Button(text("检查更新", "Check for Updates")) {
-                    Task { await updater.checkForUpdates(manual: true) }
-                }
-                .help(updateHelp)
-            }
+            LabeledContent(text("检查更新", "Updates")) { checkUpdatesButton }
         case .checking:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(text("正在检查 GitHub Releases…", "Checking GitHub Releases…"))
-                    .foregroundStyle(.secondary)
-            }
+            updateProgressRow(text("正在检查 GitHub Releases…", "Checking GitHub Releases…"))
         case .upToDate:
             HStack {
                 Label(text("已是最新版本", "You're up to date"), systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button(text("检查更新", "Check for Updates")) {
-                    Task { await updater.checkForUpdates(manual: true) }
-                }
-                .help(updateHelp)
+                checkUpdatesButton
             }
         case .available(let release):
             VStack(alignment: .leading, spacing: 8) {
@@ -320,9 +302,7 @@ import SwiftUI
                         }
                         .buttonStyle(.borderedProminent)
                     }
-                    Button(text("在 GitHub 查看", "View on GitHub")) {
-                        updater.openReleasePage(release)
-                    }
+                    githubButton(for: release)
                     Button(text("跳过此版本", "Skip This Version")) {
                         updater.skipVersion(release)
                     }
@@ -330,11 +310,7 @@ import SwiftUI
             }
             .padding(.vertical, 4)
         case .downloading(let release):
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(text("正在下载并校验 SHA-256…", "Downloading and verifying SHA-256…") + " (\(release.displayVersion))")
-                    .foregroundStyle(.secondary)
-            }
+            updateProgressRow(text("正在下载并校验 SHA-256…", "Downloading and verifying SHA-256…") + " (\(release.displayVersion))")
         case .readyToInstall(let release, _, let canReplaceInPlace):
             VStack(alignment: .leading, spacing: 8) {
                 Label(text("SHA-256 校验通过", "SHA-256 verified") + " (\(release.displayVersion))", systemImage: "checkmark.seal.fill")
@@ -345,20 +321,11 @@ import SwiftUI
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 HStack(spacing: 8) {
-                    if canReplaceInPlace {
-                        Button(text("替换并重启", "Install and Relaunch")) {
-                            updater.installStagedUpdate(requestQuit: onRequestQuitForUpdate)
-                        }
-                        .buttonStyle(.borderedProminent)
-                    } else {
-                        Button(text("在访达中显示", "Reveal in Finder")) {
-                            updater.installStagedUpdate(requestQuit: onRequestQuitForUpdate)
-                        }
-                        .buttonStyle(.borderedProminent)
+                    Button(canReplaceInPlace ? text("替换并重启", "Install and Relaunch") : text("在访达中显示", "Reveal in Finder")) {
+                        updater.installStagedUpdate(requestQuit: onRequestQuitForUpdate)
                     }
-                    Button(text("在 GitHub 查看", "View on GitHub")) {
-                        updater.openReleasePage(release)
-                    }
+                    .buttonStyle(.borderedProminent)
+                    githubButton(for: release)
                 }
             }
             .padding(.vertical, 4)
@@ -373,10 +340,24 @@ import SwiftUI
             }
         }
     }
+    private var checkUpdatesButton: some View {
+        Button(text("检查更新", "Check for Updates")) {
+            Task { await updater.checkForUpdates(manual: true) }
+        }
+        .help(text("仅从 GitHub Releases (api.github.com) 只读查询版本信息与校验文件，不上传任何本机数据。",
+                   "Queries GitHub Releases (api.github.com) read-only for version metadata and checksums. No local data is uploaded."))
+    }
+    private func githubButton(for release: UpdateRelease) -> some View {
+        Button(text("在 GitHub 查看", "View on GitHub")) { updater.openReleasePage(release) }
+    }
+    private func updateProgressRow(_ title: String) -> some View {
+        HStack(spacing: 8) {
+            ProgressView().controlSize(.small)
+            Text(title).foregroundStyle(.secondary)
+        }
+    }
     private var version: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "TrayletReleaseVersion") as? String
-            ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            ?? text("开发版", "Development")
+        let version = Bundle.main.trayletReleaseVersion ?? text("开发版", "Development")
         let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
         return "\(version) (\(text("构建", "build")) \(build))"
     }

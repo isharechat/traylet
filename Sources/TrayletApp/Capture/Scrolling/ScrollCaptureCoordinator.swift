@@ -148,9 +148,9 @@ struct ScrollCaptureResult: @unchecked Sendable {
         self.session = session
 
         observations.removeAll()
-        session.$state
+        Publishers.CombineLatest(session.$state, session.$previewThumbnail)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] state in
+            .sink { [weak self] state, thumbnail in
                 guard let self else { return }
                 let s = state.progress.stitching
                 self.overlay.updateProgress(
@@ -159,23 +159,7 @@ struct ScrollCaptureResult: @unchecked Sendable {
                     frames: state.progress.capturedFrames,
                     waitingForLazyLoad: choice.captureMode == .auto && state.progress.consecutiveDuplicates >= 2,
                     manualMismatchWarning: session.manualMismatchWarning,
-                    thumbnail: session.previewThumbnail
-                )
-            }
-            .store(in: &observations)
-
-        session.$previewThumbnail
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] thumb in
-                guard let self, let thumb else { return }
-                let s = session.state.progress.stitching
-                self.overlay.updateProgress(
-                    width: s.width > 0 ? s.width : pixelWidth,
-                    height: s.height > 0 ? s.height : pixelHeight,
-                    frames: session.state.progress.capturedFrames,
-                    waitingForLazyLoad: choice.captureMode == .auto && session.state.progress.consecutiveDuplicates >= 2,
-                    manualMismatchWarning: session.manualMismatchWarning,
-                    thumbnail: thumb
+                    thumbnail: thumbnail
                 )
             }
             .store(in: &observations)
@@ -206,16 +190,16 @@ struct ScrollCaptureResult: @unchecked Sendable {
         removeMonitors()
         let mask: NSEvent.EventTypeMask = mode == .auto ? [.keyDown, .leftMouseDown, .rightMouseDown] : [.keyDown]
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            (self?.handleEvent(event, isGlobal: false) ?? false) ? nil : event
+            (self?.handleEvent(event) ?? false) ? nil : event
         }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
             MainActor.assumeIsolated {
-                _ = self?.handleEvent(event, isGlobal: true)
+                _ = self?.handleEvent(event)
             }
         }
     }
 
-    private func handleEvent(_ event: NSEvent, isGlobal: Bool) -> Bool {
+    private func handleEvent(_ event: NSEvent) -> Bool {
         guard isBusy else { return false }
         if event.type == .keyDown {
             if event.keyCode == 53 { // Esc
@@ -259,8 +243,6 @@ struct ScrollCaptureResult: @unchecked Sendable {
         }
         let issue: FeatureIssue
         switch outcome.reason {
-        case .cancelled:
-            issue = .cancelled
         case .targetChanged:
             issue = .unavailable("目标窗口或屏幕缩放已变化，请重新截图。")
         case .stitchFailed(let failure):

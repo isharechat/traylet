@@ -2,7 +2,6 @@ import AppKit
 import Accelerate
 import ImageIO
 import TrayletCore
-import UniformTypeIdentifiers
 
 @MainActor enum EditingRenderer {
     static func decode(_ image: RasterImage) -> CGImage? {
@@ -13,11 +12,17 @@ import UniformTypeIdentifiers
         return try encode(compose(cgImage,document:document,preview:preview))
     }
     nonisolated static func encode(_ result: CGImage) throws -> RasterImage {
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data,UTType.png.identifier as CFString,1,nil) else { throw FeatureIssue.unavailable("无法编码截图。") }
-        CGImageDestinationAddImage(destination,result,nil)
-        guard CGImageDestinationFinalize(destination) else { throw FeatureIssue.unavailable("无法编码截图。") }
-        return try RasterImage(pngData:data as Data, allowUnboundedSize: true)
+        guard let data = result.pngData() else { throw FeatureIssue.unavailable("无法编码截图。") }
+        return try RasterImage(pngData: data, allowUnboundedSize: true)
+    }
+    static func blurPath(for mark: EditingMark) -> CGPath {
+        let diameter = max(8, min(60, mark.style.brushSize))
+        if mark.points.count == 1, let p = mark.points.first {
+            return CGPath(ellipseIn: CGRect(x: p.x - diameter / 2, y: p.y - diameter / 2, width: diameter, height: diameter), transform: nil)
+        }
+        let line = CGMutablePath()
+        line.addLines(between: mark.points)
+        return line.copy(strokingWithWidth: diameter, lineCap: .round, lineJoin: .round, miterLimit: 1)
     }
     /// Crops the selection from an already decoded screenshot and draws the marks; no PNG round trip.
     static func compose(_ cgImage: CGImage, document: EditingDocument, preview: EditingMark? = nil, precomputedBlur: CGImage? = nil) throws -> CGImage {
@@ -27,75 +32,80 @@ import UniformTypeIdentifiers
     static func composeBlurredSource(_ cgImage:CGImage,document:EditingDocument) throws -> CGImage {
         try compose(cgImage,document:document,preview:nil,includeAnnotations:false,precomputedBlur:nil)
     }
-    /// Applies newly appended blur strokes incrementally onto an already-blurred crop, avoiding O(N) recomputation.
-    static func applyAdditionalBlurs(to base:CGImage,sourceSize:CGSize,document:EditingDocument,marks:[EditingMark]) throws -> CGImage {
-        guard let selection = document.selection, document.canvas.width > 0, document.canvas.height > 0,
-              let context = CGContext(data:nil,width:base.width,height:base.height,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else {
+    private static func makeBitmapContext(width: Int, height: Int) -> CGContext? {
+        CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+    }
+    private static func withSelectionContext(
+        base: CGImage,
+        selection: CGRect,
+        drawFlipped: (CGContext, CGRect, inout BlurScratch) throws -> Void,
+        afterRestore: ((CGContext) -> Void)? = nil
+    ) throws -> CGImage {
+        guard let context = makeBitmapContext(width: base.width, height: base.height) else {
             throw FeatureIssue.unavailable(L("无法合成截图。"))
         }
-        let sx = sourceSize.width/document.canvas.width, sy = sourceSize.height/document.canvas.height
-        context.draw(base,in:CGRect(x:0,y:0,width:base.width,height:base.height))
+        context.draw(base, in: CGRect(x: 0, y: 0, width: base.width, height: base.height))
         context.saveGState()
-        context.translateBy(x:0,y:CGFloat(base.height))
-        context.scaleBy(x:CGFloat(base.width)/selection.width,y:-CGFloat(base.height)/selection.height)
-        let bounds = CGRect(origin:.zero,size:selection.size)
-        context.clip(to:bounds)
+        context.translateBy(x: 0, y: CGFloat(base.height))
+        context.scaleBy(x: CGFloat(base.width) / selection.width, y: -CGFloat(base.height) / selection.height)
+        let bounds = CGRect(origin: .zero, size: selection.size)
+        context.clip(to: bounds)
         var scratch = BlurScratch()
         defer { scratch.deallocate() }
-        for mark in marks where mark.tool == .blur { try draw(mark,in:context,bounds:bounds,scale:max(sx,sy),scratch:&scratch) }
+        try drawFlipped(context, bounds, &scratch)
         context.restoreGState()
+        afterRestore?(context)
         guard let result = context.makeImage() else { throw FeatureIssue.unavailable(L("无法合成截图。")) }
         return result
+    }
+    /// Applies newly appended blur strokes incrementally onto an already-blurred crop, avoiding O(N) recomputation.
+    static func applyAdditionalBlurs(to base:CGImage,sourceSize:CGSize,document:EditingDocument,marks:[EditingMark]) throws -> CGImage {
+        guard let selection = document.selection, document.canvas.width > 0, document.canvas.height > 0 else {
+            throw FeatureIssue.unavailable(L("无法合成截图。"))
+        }
+        let scale = max(sourceSize.width / document.canvas.width, sourceSize.height / document.canvas.height)
+        return try withSelectionContext(base: base, selection: selection) { context, bounds, scratch in
+            for mark in marks where mark.tool == .blur { try draw(mark, in: context, bounds: bounds, scale: scale, scratch: &scratch) }
+        }
     }
     private static func compose(_ cgImage:CGImage,document:EditingDocument,preview:EditingMark?,includeAnnotations:Bool,precomputedBlur:CGImage?) throws -> CGImage {
         guard let selection = document.selection, document.canvas.width > 0, document.canvas.height > 0 else {
             throw FeatureIssue.invalidInput(L("请先选择截图区域。"))
         }
-        let sx = CGFloat(cgImage.width)/document.canvas.width, sy = CGFloat(cgImage.height)/document.canvas.height
+        let scale = max(CGFloat(cgImage.width) / document.canvas.width, CGFloat(cgImage.height) / document.canvas.height)
         guard let pixelRect = document.pixelBounds(imageSize: CGSize(width: cgImage.width, height: cgImage.height)) else {
             throw FeatureIssue.unavailable(L("无法合成截图。"))
         }
         let baseImage: CGImage
         let skipBlurs: Bool
         if let precomputedBlur, precomputedBlur.width == Int(pixelRect.width), precomputedBlur.height == Int(pixelRect.height), preview?.tool != .blur {
-            baseImage = precomputedBlur
-            skipBlurs = true
+            baseImage = precomputedBlur; skipBlurs = true
         } else {
-            guard let cropped = cgImage.cropping(to:pixelRect) else { throw FeatureIssue.unavailable(L("无法合成截图。")) }
-            baseImage = cropped
-            skipBlurs = false
+            guard let cropped = cgImage.cropping(to: pixelRect) else { throw FeatureIssue.unavailable(L("无法合成截图。")) }
+            baseImage = cropped; skipBlurs = false
         }
-        guard let context = CGContext(data:nil,width:baseImage.width,height:baseImage.height,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue) else {
-            throw FeatureIssue.unavailable(L("无法合成截图。"))
-        }
-        context.draw(baseImage,in:CGRect(x:0,y:0,width:baseImage.width,height:baseImage.height))
-        context.saveGState()
-        context.translateBy(x:0,y:CGFloat(baseImage.height))
-        context.scaleBy(x:CGFloat(baseImage.width)/selection.width,y:-CGFloat(baseImage.height)/selection.height)
-        let bounds = CGRect(origin:.zero,size:selection.size)
-        context.clip(to:bounds)
-        // Blur only ever softens the screenshot itself: blurs run first on the bare pixels, then every shape,
-        // line and text is drawn on top so annotation colors are never smeared or tinted by a blur.
         let marks = document.marks + (preview.map { [$0] } ?? [])
-        var scratch = BlurScratch()
-        defer { scratch.deallocate() }
-        if !skipBlurs {
-            for mark in marks where mark.tool == .blur { try draw(mark,in:context,bounds:bounds,scale:max(sx,sy),scratch:&scratch) }
-        }
-        if includeAnnotations {
-        for mark in marks where mark.tool == .highlight { try draw(mark,in:context,bounds:bounds,scale:max(sx,sy),scratch:&scratch) }
-        for mark in marks where mark.tool != .blur && mark.tool != .highlight && mark.tool != .redaction { try draw(mark,in:context,bounds:bounds,scale:max(sx,sy),scratch:&scratch) }
-        }
-        context.restoreGState()
-        // Redaction is the final, opaque pixel operation. Neither later annotations nor blur can expose it.
-        context.setShouldAntialias(false)
-        context.setBlendMode(.copy)
-        context.setFillColor(CGColor(red:0,green:0,blue:0,alpha:1))
-        for rect in includeAnnotations ? redactionPixelRects(document:document,imageSize:CGSize(width:cgImage.width,height:cgImage.height),preview:preview) : [] {
-            context.fill(CGRect(x:rect.minX,y:CGFloat(baseImage.height)-rect.maxY,width:rect.width,height:rect.height))
-        }
-        guard let result = context.makeImage() else { throw FeatureIssue.unavailable(L("无法合成截图。")) }
-        return result
+        return try withSelectionContext(base: baseImage, selection: selection, drawFlipped: { context, bounds, scratch in
+            // Blur only ever softens the screenshot itself: blurs run first on the bare pixels, then every shape,
+            // line and text is drawn on top so annotation colors are never smeared or tinted by a blur.
+            if !skipBlurs {
+                for mark in marks where mark.tool == .blur { try draw(mark, in: context, bounds: bounds, scale: scale, scratch: &scratch) }
+            }
+            if includeAnnotations {
+                for mark in marks where mark.tool == .highlight { try draw(mark, in: context, bounds: bounds, scale: scale, scratch: &scratch) }
+                for mark in marks where mark.tool != .blur && mark.tool != .highlight && mark.tool != .redaction { try draw(mark, in: context, bounds: bounds, scale: scale, scratch: &scratch) }
+            }
+        }, afterRestore: { context in
+            guard includeAnnotations else { return }
+            // Redaction is the final, opaque pixel operation. Neither later annotations nor blur can expose it.
+            context.setShouldAntialias(false)
+            context.setBlendMode(.copy)
+            context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+            for rect in redactionPixelRects(document: document, imageSize: CGSize(width: cgImage.width, height: cgImage.height), preview: preview) {
+                context.fill(CGRect(x: rect.minX, y: CGFloat(baseImage.height) - rect.maxY, width: rect.width, height: rect.height))
+            }
+        })
     }
     /// Vector marks for live display; blur needs pixels and is handled by `compose`.
     static func drawLive(_ mark: EditingMark, in context: CGContext, bounds: CGRect) {
@@ -182,10 +192,10 @@ import UniformTypeIdentifiers
         case .line, .arrow:
             c.move(to:a); c.addLine(to:b)
             if mark.tool == .arrow {
-                let angle = atan2(b.y-a.y,b.x-a.x), length = 10+mark.style.width*2.5
-                c.move(to:CGPoint(x:b.x-length*cos(angle-0.45),y:b.y-length*sin(angle-0.45)))
-                c.addLine(to:b)
-                c.addLine(to:CGPoint(x:b.x-length*cos(angle+0.45),y:b.y-length*sin(angle+0.45)))
+                let segments = EditingObjectGeometry.arrowSegments(mark)
+                if segments.count == 3 {
+                    c.move(to: segments[1].0); c.addLine(to: b); c.addLine(to: segments[2].1)
+                }
             }
             c.strokePath()
         case .pencil:
@@ -210,19 +220,13 @@ import UniformTypeIdentifiers
             NSGraphicsContext.restoreGraphicsState()
         case .blur:
             // Blur is applied to the current composite. No original-image metadata is exported.
-            let diameter = max(8,min(60,mark.style.brushSize))
-            let shape: CGPath
-            if mark.points.count == 1 { shape = CGPath(ellipseIn:CGRect(x:a.x-diameter/2,y:a.y-diameter/2,width:diameter,height:diameter),transform:nil) }
-            else {
-                let line = CGMutablePath(); line.addLines(between:mark.points)
-                shape = line.copy(strokingWithWidth:diameter,lineCap:.round,lineJoin:.round,miterLimit:1)
-            }
+            let shape = blurPath(for: mark)
             // Only the brushed area changes, so only it is convolved; the kernel still reads real neighbours outside it.
             let device = c.convertToDeviceSpace(shape.boundingBoxOfPath.intersection(bounds)).integral
                 .intersection(CGRect(x:0,y:0,width:c.width,height:c.height))
             guard !device.isEmpty else { return }
             guard let inputData = c.data,
-                  let output = CGContext(data:nil,width:Int(device.width),height:Int(device.height),bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue),
+                  let output = makeBitmapContext(width: Int(device.width), height: Int(device.height)),
                   let outputData = output.data else { throw FeatureIssue.unavailable(L("无法应用高斯模糊。")) }
             let sigma = max(2,min(60,mark.style.brushSize)/5)*scale
             let kernel = gaussianKernel(sigma:sigma)

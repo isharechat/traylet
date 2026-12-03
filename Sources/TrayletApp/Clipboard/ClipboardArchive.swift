@@ -47,81 +47,77 @@ actor ClipboardArchive: ClipboardArchiving {
         return true
     }
 
-    func load() throws -> [ClipboardEntry] {
+    private struct StoreSpec {
+        let fileName: String
+        let damagedPrefix: String
+        let limit: Int
+        let requireFavorite: Bool
+        let isHistory: Bool
+    }
+    private static let historySpec = StoreSpec(fileName: "archive.json", damagedPrefix: "damaged-", limit: 1000, requireFavorite: false, isHistory: true)
+    private static let favoritesSpec = StoreSpec(fileName: "favorites.json", damagedPrefix: "favorites-damaged-", limit: favoritesLimit, requireFavorite: true, isHistory: false)
+
+    func load() throws -> [ClipboardEntry] { try loadStore(Self.historySpec, cache: &validatedHistory) }
+    func replace(_ entries: [ClipboardEntry], revision: UInt64) throws {
+        try replaceStore(Self.historySpec, entries: entries, revision: revision, latestRevision: &latestRevision, cache: &validatedHistory)
+    }
+    func clear(revision: UInt64) throws {
+        try clearStore(Self.historySpec, revision: revision, latestRevision: &latestRevision, cache: &validatedHistory)
+    }
+    func loadFavorites() throws -> [ClipboardEntry] { try loadStore(Self.favoritesSpec, cache: &validatedFavorites) }
+    func replaceFavorites(_ entries: [ClipboardEntry], revision: UInt64) throws {
+        try replaceStore(Self.favoritesSpec, entries: entries, revision: revision, latestRevision: &latestFavoritesRevision, cache: &validatedFavorites)
+    }
+    func clearFavorites(revision: UInt64) throws {
+        try clearStore(Self.favoritesSpec, revision: revision, latestRevision: &latestFavoritesRevision, cache: &validatedFavorites)
+    }
+
+    private func loadStore(_ spec: StoreSpec, cache: inout [UUID: ClipboardEntry]) throws -> [ClipboardEntry] {
         let dir = try openDirectory(); defer { Darwin.close(dir) }
         try cleanTemporaryFiles(dir)
-        if try names(dir).contains(where: { $0.hasPrefix("damaged-") && $0.hasSuffix(".json") }) { damaged = true; throw Failure.damaged }
-        let fd = openat(dir, "archive.json", O_RDONLY | O_NOFOLLOW)
-        if fd < 0 && errno == ENOENT { validatedHistory = [:]; return [] }
+        if spec.isHistory, try names(dir).contains(where: { $0.hasPrefix(spec.damagedPrefix) && $0.hasSuffix(".json") }) {
+            damaged = true; throw Failure.damaged
+        }
+        let fd = openat(dir, spec.fileName, O_RDONLY | O_NOFOLLOW)
+        if fd < 0 && errno == ENOENT { cache = [:]; return [] }
         guard fd >= 0 else { throw Failure.unsafePath }; defer { Darwin.close(fd) }
         let data: Data
         do { data = try read(fd, limit: 48 * 1_024 * 1_024) }
-        catch { damaged = true; throw error }
+        catch { if spec.isHistory { damaged = true }; throw error }
         do {
             let value = try JSONDecoder().decode(Envelope.self, from: data)
-            guard value.version == 2, value.entries.count <= 1000,
-                  value.entries.allSatisfy({ ClipboardPolicy.valid($0.items) && $0.digest == ClipboardPolicy.digest($0.items) }),
+            guard value.version == 2, value.entries.count <= spec.limit,
+                  value.entries.allSatisfy({ (!spec.requireFavorite || $0.favorite) && ClipboardPolicy.valid($0.items) && $0.digest == ClipboardPolicy.digest($0.items) }),
                   Set(value.entries.map(\.id)).count == value.entries.count,
                   Set(value.entries.map(\.digest)).count == value.entries.count,
                   value.entries.reduce(0, { $0 + $1.byteCount }) <= ClipboardPolicy.totalBytes else { throw Failure.damaged }
-            validatedHistory = Dictionary(uniqueKeysWithValues: value.entries.map { ($0.id, $0) })
+            cache = Dictionary(uniqueKeysWithValues: value.entries.map { ($0.id, $0) })
             return value.entries
         } catch {
-            damaged = true
-            guard renameat(dir, "archive.json", dir, "damaged-\(UUID().uuidString).json") == 0 else { throw Failure.io }
+            if spec.isHistory { damaged = true }
+            guard renameat(dir, spec.fileName, dir, "\(spec.damagedPrefix)\(UUID().uuidString).json") == 0 else { throw Failure.io }
             throw Failure.damaged
         }
     }
-    func replace(_ entries: [ClipboardEntry], revision: UInt64) throws {
+    private func replaceStore(_ spec: StoreSpec, entries: [ClipboardEntry], revision: UInt64, latestRevision: inout UInt64, cache: inout [UUID: ClipboardEntry]) throws {
         guard revision > latestRevision else { return }; latestRevision = revision
-        guard !damaged else { throw Failure.damaged }
-        guard validate(entries, limit: 1000, requireFavorite: false, cache: &validatedHistory) else { throw Failure.damaged }
+        if spec.isHistory { guard !damaged else { throw Failure.damaged } }
+        guard validate(entries, limit: spec.limit, requireFavorite: spec.requireFavorite, cache: &cache) else { throw Failure.damaged }
         let dir = try openDirectory(); defer { Darwin.close(dir) }
-        if try names(dir).contains(where: { $0.hasPrefix("damaged-") && $0.hasSuffix(".json") }) { damaged = true; throw Failure.damaged }
-        try atomicWrite(JSONEncoder().encode(Envelope(version: 2, entries: entries)), name: "archive.json", directory: dir)
-    }
-    func clear(revision: UInt64) throws {
-        guard revision > latestRevision else { return }; latestRevision = revision
-        let dir = try openDirectory(); defer { Darwin.close(dir) }
-        try remove("archive.json", directory: dir)
-        for name in try names(dir) where name.hasPrefix("damaged-") && name.hasSuffix(".json") { try remove(name, directory: dir) }
-        try cleanTemporaryFiles(dir)
-        guard fsync(dir) == 0 else { throw Failure.io }; damaged = false; validatedHistory = [:]
-    }
-    func loadFavorites() throws -> [ClipboardEntry] {
-        let dir = try openDirectory(); defer { Darwin.close(dir) }
-        try cleanTemporaryFiles(dir)
-        let fd = openat(dir, "favorites.json", O_RDONLY | O_NOFOLLOW)
-        if fd < 0 && errno == ENOENT { validatedFavorites = [:]; return [] }
-        guard fd >= 0 else { throw Failure.unsafePath }; defer { Darwin.close(fd) }
-        let data = try read(fd, limit: 48 * 1_024 * 1_024)
-        do {
-            let value = try JSONDecoder().decode(Envelope.self, from: data)
-            guard value.version == 2, value.entries.count <= Self.favoritesLimit,
-                  value.entries.allSatisfy({ $0.favorite && ClipboardPolicy.valid($0.items) && $0.digest == ClipboardPolicy.digest($0.items) }),
-                  Set(value.entries.map(\.id)).count == value.entries.count,
-                  Set(value.entries.map(\.digest)).count == value.entries.count,
-                  value.entries.reduce(0, { $0 + $1.byteCount }) <= ClipboardPolicy.totalBytes else { throw Failure.damaged }
-            validatedFavorites = Dictionary(uniqueKeysWithValues: value.entries.map { ($0.id, $0) })
-            return value.entries
-        } catch {
-            // Quarantine under a name the history archive ignores, so a bad favorites file never blocks history.
-            guard renameat(dir, "favorites.json", dir, "favorites-damaged-\(UUID().uuidString).json") == 0 else { throw Failure.io }
-            throw Failure.damaged
+        if spec.isHistory, try names(dir).contains(where: { $0.hasPrefix(spec.damagedPrefix) && $0.hasSuffix(".json") }) {
+            damaged = true; throw Failure.damaged
         }
+        try atomicWrite(JSONEncoder().encode(Envelope(version: 2, entries: entries)), name: spec.fileName, directory: dir)
     }
-    func replaceFavorites(_ entries: [ClipboardEntry], revision: UInt64) throws {
-        guard revision > latestFavoritesRevision else { return }; latestFavoritesRevision = revision
-        guard validate(entries, limit: Self.favoritesLimit, requireFavorite: true, cache: &validatedFavorites) else { throw Failure.damaged }
+    private func clearStore(_ spec: StoreSpec, revision: UInt64, latestRevision: inout UInt64, cache: inout [UUID: ClipboardEntry]) throws {
+        guard revision > latestRevision else { return }; latestRevision = revision
         let dir = try openDirectory(); defer { Darwin.close(dir) }
-        try atomicWrite(JSONEncoder().encode(Envelope(version: 2, entries: entries)), name: "favorites.json", directory: dir)
-    }
-    func clearFavorites(revision: UInt64) throws {
-        guard revision > latestFavoritesRevision else { return }; latestFavoritesRevision = revision
-        let dir = try openDirectory(); defer { Darwin.close(dir) }
-        try remove("favorites.json", directory: dir)
-        for name in try names(dir) where name.hasPrefix("favorites-damaged-") && name.hasSuffix(".json") { try remove(name, directory: dir) }
-        guard fsync(dir) == 0 else { throw Failure.io }; validatedFavorites = [:]
+        try remove(spec.fileName, directory: dir)
+        for name in try names(dir) where name.hasPrefix(spec.damagedPrefix) && name.hasSuffix(".json") { try remove(name, directory: dir) }
+        if spec.isHistory { try cleanTemporaryFiles(dir) }
+        guard fsync(dir) == 0 else { throw Failure.io }
+        if spec.isHistory { damaged = false }
+        cache = [:]
     }
     func loadSettings() throws -> ClipboardSettings? {
         let dir = try openDirectory(); defer { Darwin.close(dir) }

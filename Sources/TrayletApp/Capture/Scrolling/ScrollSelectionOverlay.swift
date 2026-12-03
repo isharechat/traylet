@@ -27,7 +27,6 @@ enum ScrollModeChoice: String, CaseIterable, Identifiable, Equatable {
     @Published var choice: ScrollModeChoice = .autoDown
     @Published var accessibilityGranted: Bool = AccessibilitySelectedText.isTrusted
     @Published var statusNote: String = ""
-    @Published var isCapturing: Bool = false
     @Published var waitingForLazyLoad: Bool = false
     @Published var manualMismatchWarning: Bool = false
     @Published var pixelWidth: Int = 0
@@ -91,8 +90,6 @@ enum ScrollHUDLayout {
     var onCancel: (() -> Void)?
     var onRequestAccessibility: (() -> Void)?
 
-    var isOpen: Bool { panel != nil }
-
     func present(on screen: NSScreen, initialChoice: ScrollModeChoice) {
         close()
         screenFrame = screen.frame
@@ -100,7 +97,6 @@ enum ScrollHUDLayout {
         model.choice = initialChoice
         model.accessibilityGranted = AccessibilitySelectedText.isTrusted
         model.statusNote = ""
-        model.isCapturing = false
         model.waitingForLazyLoad = false
         model.manualMismatchWarning = false
         model.pixelWidth = 0
@@ -151,7 +147,6 @@ enum ScrollHUDLayout {
 
     func enterCapturingMode(forGlobalSelection selectionAppKit: CGRect) {
         guard let panel, let canvas else { return }
-        model.isCapturing = true
         model.statusNote = ""
         canvas.setCapturing(true)
         panel.ignoresMouseEvents = true
@@ -561,16 +556,7 @@ private final class ScrollHUDPanel: NSPanel {
     }
 
     private func handles(for r: CGRect) -> [(EditingDocument.Handle, CGPoint)] {
-        [
-            (.northWest, CGPoint(x: r.minX, y: r.minY)),
-            (.north, CGPoint(x: r.midX, y: r.minY)),
-            (.northEast, CGPoint(x: r.maxX, y: r.minY)),
-            (.east, CGPoint(x: r.maxX, y: r.midY)),
-            (.southEast, CGPoint(x: r.maxX, y: r.maxY)),
-            (.south, CGPoint(x: r.midX, y: r.maxY)),
-            (.southWest, CGPoint(x: r.minX, y: r.maxY)),
-            (.west, CGPoint(x: r.minX, y: r.midY))
-        ]
+        EditingDocument.Handle.points(for: r)
     }
 
     private func hitHandle(at p: CGPoint, in r: CGRect) -> EditingDocument.Handle? {
@@ -587,17 +573,7 @@ private final class ScrollHUDPanel: NSPanel {
             return
         }
         if let handle = hitHandle(at: p, in: r) {
-            let pos: NSCursor.FrameResizePosition = switch handle {
-            case .northWest: .topLeft
-            case .north: .top
-            case .northEast: .topRight
-            case .east: .right
-            case .southEast: .bottomRight
-            case .south: .bottom
-            case .southWest: .bottomLeft
-            case .west: .left
-            }
-            NSCursor.frameResize(position: pos, directions: .all).set()
+            handle.resizeCursor.set()
         } else if r.contains(p) {
             NSCursor.openHand.set()
         } else {
@@ -689,16 +665,7 @@ private struct ScrollPrepToolbarView: View {
             .buttonStyle(.plain)
             .help(L("开始滚动截图 (Return)"))
 
-            Button(action: onCancel) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 28, height: 28)
-                    .background(Color.primary.opacity(0.06), in: Circle())
-            }
-            .buttonStyle(.plain)
-            .help(L("取消 Esc"))
-            .accessibilityLabel(L("取消"))
+            ScrollCancelCircleButton(help: "取消 Esc", action: onCancel)
         }
         .padding(.horizontal, 8)
         .frame(height: EditingToolbarMetrics.barHeight)
@@ -783,20 +750,29 @@ private struct ScrollProgressHUDView: View {
                 .buttonStyle(.plain)
                 .help(L("完成并编辑长图 (Return)"))
 
-                Button(action: onCancel) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 28)
-                        .background(Color.primary.opacity(0.07), in: Circle())
-                }
-                .buttonStyle(.plain)
-                .help(L("放弃并取消 (Esc)"))
-                .accessibilityLabel(L("取消"))
+                ScrollCancelCircleButton(help: "放弃并取消 (Esc)", fillOpacity: 0.07, action: onCancel)
             }
         }
         .padding(12)
         .frame(width: 184, height: 324)
         .environment(\.locale, Locale(identifier: english ? "en" : "zh-Hans"))
+    }
+}
+
+private struct ScrollCancelCircleButton: View {
+    let help: String
+    var fillOpacity: Double = 0.06
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 28)
+                .background(Color.primary.opacity(fillOpacity), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .help(L(help))
+        .accessibilityLabel(L("取消"))
     }
 }

@@ -2,11 +2,9 @@
 """Install only a verified local Traylet release at its single user-facing location."""
 import argparse
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
 import shutil
 import subprocess
@@ -128,7 +126,7 @@ def open_installed():
     current=inventory()
     if not current.get('available'): return {'status':'not_opened_inventory_unknown'}
     if current['apps']: return {'status':'not_opened_existing_instance','runningApps':current['apps']}
-    request=run(['/usr/bin/open',TARGET])
+    run(['/usr/bin/open',TARGET])
     for _ in range(10):
         observed=inventory()
         if observed.get('apps'):

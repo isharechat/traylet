@@ -5,7 +5,6 @@ import UniformTypeIdentifiers
 struct OCRWorkspaceView: View {
     @ObservedObject var controller: OCRController
     @ObservedObject private var localization = Localization.shared
-    @FocusState private var editorFocused: Bool
     @State private var isDropTargeted = false
 
     var body: some View {
@@ -22,15 +21,9 @@ struct OCRWorkspaceView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .background {
-            Button {
-                if !controller.text.isEmpty && controller.phase != .recognizing {
-                    controller.copyText()
-                }
-            } label: { EmptyView() }
-                .keyboardShortcut("c", modifiers: [.command, .shift])
-                .frame(width: 0, height: 0)
-                .opacity(0)
-                .accessibilityHidden(true)
+            HiddenShortcut("c", modifiers: [.command, .shift]) {
+                if !controller.text.isEmpty && controller.phase != .recognizing { controller.copyText() }
+            }
         }
         .onDisappear { controller.cancel() }
     }
@@ -39,7 +32,7 @@ struct OCRWorkspaceView: View {
         VStack(spacing: 0) {
             HStack {
                 Spacer(minLength: 0)
-                Mac27GlassCircleButton(symbol: "sidebar.left", label: "收起原图") {
+                WorkspaceIconButton(symbol: "sidebar.left", label: "收起原图", size: Design.Layout.capsuleHeight, iconSize: 13.5) {
                     withAnimation(Design.Animation.snappy) { controller.showsPreview = false }
                 }
             }
@@ -159,7 +152,7 @@ struct OCRWorkspaceView: View {
     private var topControlRow: some View {
         Mac27ToolbarBar(leadingPadding: controller.showsPreview ? 16 : Design.Layout.trafficLightsClearance) {
             if !controller.showsPreview {
-                Mac27GlassCircleButton(symbol: "sidebar.left", label: "展开原图") {
+                WorkspaceIconButton(symbol: "sidebar.left", label: "展开原图", size: Design.Layout.capsuleHeight, iconSize: 13.5) {
                     withAnimation(Design.Animation.snappy) { controller.showsPreview = true }
                 }
             }
@@ -247,26 +240,14 @@ struct OCRWorkspaceView: View {
             }
 
             if case .failed(let message) = controller.phase {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                    Text(L(message))
-                        .font(.caption)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 4)
+                InlineWarningBanner(message: message) {
                     if controller.image != nil {
-                        Button(L("重试")) { controller.recognize() }
-                            .controlSize(.small)
+                        Button(L("重试")) { controller.recognize() }.controlSize(.small)
                     }
                     if controller.selectedEngine == .ai {
-                        Button(L("前往设置")) { controller.openSettings() }
-                            .controlSize(.small)
+                        Button(L("前往设置")) { controller.openSettings() }.controlSize(.small)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: Design.Radius.control))
             }
 
             if !controller.notice.isEmpty {
@@ -279,7 +260,6 @@ struct OCRWorkspaceView: View {
             TextEditor(text: $controller.text)
                 .font(.body)
                 .scrollContentBackground(.hidden)
-                .focused($editorFocused)
                 .accessibilityLabel(L("识别结果"))
                 .padding(.horizontal, -5)
         }
@@ -327,22 +307,9 @@ struct OCRWorkspaceView: View {
                 }
 
                 let canTranslate = !controller.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && controller.phase != .recognizing
-                Button { controller.sendToTranslation() } label: {
-                    Text(L("去翻译"))
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, 14)
-                        .frame(height: Design.iconButton)
-                        .background(Color.accentColor.gradient, in: Capsule())
-                        .shadow(color: Color.accentColor.opacity(canTranslate ? 0.25 : 0), radius: 4, y: 1)
+                PrimaryActionCapsuleButton(title: "去翻译", height: Design.iconButton, horizontalPadding: 14, disabled: !canTranslate) {
+                    controller.sendToTranslation()
                 }
-                .buttonStyle(.plain)
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!canTranslate)
-                .opacity(canTranslate ? 1 : 0.4)
-                .help(L("去翻译") + " ⌘↩")
             }
         }
         .padding(.horizontal, 16)
@@ -360,23 +327,6 @@ struct OCRWorkspaceView: View {
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    guard let data = item as? Data,
-                          let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
-                    Task { @MainActor in controller.importImage(from: url) }
-                }
-                return true
-            }
-            if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) {
-                provider.loadDataRepresentation(forTypeIdentifier: UTType.image.identifier) { data, _ in
-                    guard let data else { return }
-                    Task { @MainActor in controller.importImageData(data) }
-                }
-                return true
-            }
-        }
-        return false
+        ImageDrop.handle(providers, onFileURL: controller.importImage(from:), onImageData: controller.importImageData)
     }
 }

@@ -24,7 +24,6 @@ struct EditingToolbar: View {
     let fitView: () -> Void
     let resetView: () -> Void
 
-    @State private var lastFoldedTool: EditingTool = .ellipse
     @State private var handleHovering = false
 
     private var isZoomed: Bool { Int((session.viewport.scale * 100).rounded()) != 100 }
@@ -47,7 +46,7 @@ struct EditingToolbar: View {
                     help: L("翻译所选区域"),
                     action: triggerTranslate
                 )
-                EditingIconButton(symbol: "xmark", label: L("关闭"), help: L("关闭 Esc"), subtle: true, destructiveHover: true, action: cancel)
+                closeButton
             } else if ocrMode {
                 EditingPrimaryActionButton(
                     symbol: "text.viewfinder",
@@ -56,7 +55,7 @@ struct EditingToolbar: View {
                     help: L("识别所选区域"),
                     action: triggerOCR
                 )
-                EditingIconButton(symbol: "xmark", label: L("关闭"), help: L("关闭 Esc"), subtle: true, destructiveHover: true, action: cancel)
+                closeButton
             } else if session.document.canvas.width >= 480 {
                 standardToolbarContent
             } else if session.document.canvas.width >= 260 {
@@ -68,11 +67,7 @@ struct EditingToolbar: View {
         .padding(.horizontal, 8)
         .frame(height: EditingToolbarMetrics.barHeight)
         .fixedSize(horizontal: true, vertical: false)
-        .modifier(EditingSurface())
-        .onChange(of: session.tool) { _, newTool in
-            guard let newTool, foldedTools.contains(newTool) else { return }
-            lastFoldedTool = newTool
-        }
+        .v2GlassBackground(in: Capsule(), interactive: true, elevated: true)
         .environment(\.locale, Locale(identifier: localization.english ? "en" : "zh-Hans"))
     }
 
@@ -102,6 +97,16 @@ struct EditingToolbar: View {
         )
     }
 
+    private var floatButton: some View {
+        EditingIconButton(symbol: "macwindow", label: L("悬浮"), help: L("悬浮到屏幕最上层 ⌘F"), action: float)
+    }
+    private var copyButton: some View {
+        EditingIconButton(symbol: "doc.on.doc", label: L("复制"), help: L("复制截图 ⌘C"), prominent: true, action: copy)
+    }
+    private var closeButton: some View {
+        EditingIconButton(symbol: "xmark", label: L("关闭"), help: L("关闭 Esc"), subtle: true, destructiveHover: true, action: cancel)
+    }
+
     @ViewBuilder private var standardToolbarContent: some View {
         // Zone 1: 4 primary tools visible (Rectangle, Arrow, Text, Blur) + folded menu for the other 6
         HStack(spacing: 2) {
@@ -110,25 +115,22 @@ struct EditingToolbar: View {
                     symbol: tool.symbol,
                     glyph: tool == .text ? "T" : nil,
                     label: tool.title,
-                    help: toolHelp(tool) ?? tool.title,
+                    help: tool == .arrow ? L("点击已有箭头可选择、移动和修改样式。") : tool.title,
                     selected: session.tool == tool
                 ) { select(tool) }
                     .accessibilityValue(session.tool == tool ? L("已选择") : L("未选择"))
             }
 
-            EditingGroupMenuButton(
+            EditingMenuPillButton(
                 symbol: activeFoldedTool?.symbol ?? "square.on.circle",
                 active: activeFoldedTool != nil,
+                showChevron: true,
+                help: L("更多标注工具"),
                 label: L("更多标注工具"),
-                help: L("更多标注工具")
+                value: activeFoldedTool?.title ?? L("未选择")
             ) {
-                ForEach(foldedTools) { tool in
-                    Button { select(tool) } label: {
-                        Label(tool.title, systemImage: session.tool == tool ? "checkmark" : tool.symbol)
-                    }
-                }
+                toolMenuItems(foldedTools)
             }
-            .accessibilityValue(activeFoldedTool?.title ?? L("未选择"))
         }
 
         ToolbarDivider()
@@ -150,15 +152,13 @@ struct EditingToolbar: View {
                 action: redo
             )
             if isZoomed {
-                Menu { viewActionsWithStatus } label: {
+                EditingBorderlessMenu(
+                    help: L("视图缩放") + " · " + L("适配选区") + " ⌘2 · " + L("重置视图") + " ⌘0",
+                    accessibilityLabel: L("视图缩放"),
+                    value: zoomStatus
+                ) { viewActionsWithStatus } label: {
                     ZoomPillLabel(zoomStatus: zoomStatus)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .help(L("视图缩放") + " · " + L("适配选区") + " ⌘2 · " + L("重置视图") + " ⌘0")
-                .accessibilityLabel(L("视图缩放"))
-                .accessibilityValue(zoomStatus)
             }
         }
 
@@ -166,34 +166,23 @@ struct EditingToolbar: View {
 
         // Zone 3: Float visible directly; Translate / OCR / Save folded into More menu
         HStack(spacing: 2) {
-            EditingIconButton(symbol: "macwindow", label: L("悬浮"), help: L("悬浮到屏幕最上层 ⌘F"), action: float)
-            moreActionsMenu
+            floatButton
+            EditingBorderlessMenu(help: L("更多操作"), accessibilityLabel: L("更多操作")) {
+                exportActionMenuItems
+                Divider()
+                viewActionsWithStatus
+            } label: {
+                EditingMenuCircleGlyph(symbol: "ellipsis", active: false, subtle: true)
+            }
         }
 
         ToolbarDivider()
 
         // Zone 4: Icon-only Copy CTA + Close
         HStack(spacing: 4) {
-            EditingIconButton(symbol: "doc.on.doc", label: L("复制"), help: L("复制截图 ⌘C"), prominent: true, action: copy)
-            EditingIconButton(symbol: "xmark", label: L("关闭"), help: L("关闭 Esc"), subtle: true, destructiveHover: true, action: cancel)
+            copyButton
+            closeButton
         }
-    }
-
-    private var moreActionsMenu: some View {
-        Menu {
-            Button { triggerTranslate() } label: { Label(L("翻译截图"), systemImage: "translate") }
-            Button { triggerOCR() } label: { Label(L("OCR 识别"), systemImage: "text.viewfinder") }
-            Button { save() } label: { Label(L("保存 PNG") + "  ⌘S", systemImage: "square.and.arrow.down") }
-            Divider()
-            viewActionsWithStatus
-        } label: {
-            MoreOrZoomLabel(isZoomed: false, zoomStatus: zoomStatus)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(L("更多操作"))
-        .accessibilityLabel(L("更多操作"))
     }
 
     @ViewBuilder private var compactToolbarContent: some View {
@@ -209,41 +198,39 @@ struct EditingToolbar: View {
             undoRedoMenuItems
         }
 
-        Menu {
+        EditingBorderlessMenu(help: L("更多操作"), accessibilityLabel: isZoomed ? L("视图缩放") : L("更多操作"), value: zoomStatus) {
             viewActionsWithStatus
             Divider()
-            Button { triggerTranslate() } label: { Label(L("翻译截图"), systemImage: "translate") }
-            Button { triggerOCR() } label: { Label(L("OCR 识别"), systemImage: "text.viewfinder") }
-            Button { save() } label: { Label(L("保存 PNG") + "  ⌘S", systemImage: "square.and.arrow.down") }
+            exportActionMenuItems
         } label: {
-            MoreOrZoomLabel(isZoomed: isZoomed, zoomStatus: zoomStatus)
+            if isZoomed {
+                ZoomPillLabel(zoomStatus: zoomStatus)
+            } else {
+                EditingMenuCircleGlyph(symbol: "ellipsis", active: false, subtle: true)
+            }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(L("更多操作"))
-        .accessibilityLabel(isZoomed ? L("视图缩放") : L("更多操作"))
-        .accessibilityValue(zoomStatus)
 
         ToolbarDivider()
 
-        EditingIconButton(symbol: "macwindow", label: L("悬浮"), help: L("悬浮到屏幕最上层 ⌘F"), action: float)
-        EditingIconButton(symbol: "doc.on.doc", label: L("复制"), help: L("复制截图 ⌘C"), prominent: true, action: copy)
-        EditingIconButton(symbol: "xmark", label: L("关闭"), help: L("关闭 Esc"), subtle: true, destructiveHover: true, action: cancel)
+        floatButton
+        copyButton
+        closeButton
     }
 
     @ViewBuilder private var ultraNarrowToolbarContent: some View {
-        Menu {
+        EditingBorderlessMenu(
+            help: L("标注工具") + " · " + L("视图缩放"),
+            accessibilityLabel: L("标注工具") + " · " + L("视图缩放"),
+            value: session.tool?.title ?? L("未选择")
+        ) {
             groupedToolMenuItems
             Divider()
             undoRedoMenuItems
             Divider()
             viewActionsWithStatus
             Divider()
-            Button { triggerTranslate() } label: { Label(L("翻译截图"), systemImage: "translate") }
-            Button { triggerOCR() } label: { Label(L("OCR 识别"), systemImage: "text.viewfinder") }
+            exportActionMenuItems
             Button { float() } label: { Label(L("悬浮"), systemImage: "macwindow") }
-            Button { save() } label: { Label(L("保存 PNG") + "  ⌘S", systemImage: "square.and.arrow.down") }
             Button { cancel() } label: { Label(L("关闭"), systemImage: "xmark") }
         } label: {
             if isZoomed {
@@ -252,31 +239,27 @@ struct EditingToolbar: View {
                 EditingMenuCircleGlyph(symbol: session.tool?.symbol ?? "pencil.tip.crop.circle", active: session.tool != nil)
             }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(L("标注工具") + " · " + L("视图缩放"))
-        .accessibilityLabel(L("标注工具") + " · " + L("视图缩放"))
-        .accessibilityValue(session.tool?.title ?? L("未选择"))
 
-        EditingIconButton(symbol: "doc.on.doc", label: L("复制"), help: L("复制截图 ⌘C"), prominent: true, action: copy)
+        copyButton
+    }
+
+    @ViewBuilder private var exportActionMenuItems: some View {
+        Button { triggerTranslate() } label: { Label(L("翻译截图"), systemImage: "translate") }
+        Button { triggerOCR() } label: { Label(L("OCR 识别"), systemImage: "text.viewfinder") }
+        Button { save() } label: { Label(L("保存 PNG") + "  ⌘S", systemImage: "square.and.arrow.down") }
+    }
+
+    @ViewBuilder private func toolMenuItems(_ tools: [EditingTool]) -> some View {
+        ForEach(tools) { tool in
+            Button { select(tool) } label: {
+                Label(tool.title, systemImage: session.tool == tool ? "checkmark" : tool.symbol)
+            }
+        }
     }
 
     @ViewBuilder private var groupedToolMenuItems: some View {
-        Section(L("常用工具")) {
-            ForEach(primaryTools) { tool in
-                Button { select(tool) } label: {
-                    Label(tool.title, systemImage: session.tool == tool ? "checkmark" : tool.symbol)
-                }
-            }
-        }
-        Section(L("更多标注工具")) {
-            ForEach(foldedTools) { tool in
-                Button { select(tool) } label: {
-                    Label(tool.title, systemImage: session.tool == tool ? "checkmark" : tool.symbol)
-                }
-            }
-        }
+        Section(L("常用工具")) { toolMenuItems(primaryTools) }
+        Section(L("更多标注工具")) { toolMenuItems(foldedTools) }
     }
 
     @ViewBuilder private var undoRedoMenuItems: some View {
@@ -291,16 +274,6 @@ struct EditingToolbar: View {
         Button(L("重置视图") + "  ⌘0", action: resetView)
         Divider()
         Text(L("按住空格拖动平移"))
-    }
-
-    private func toolHelp(_ tool: EditingTool) -> String? {
-        switch tool {
-        case .arrow: L("点击已有箭头可选择、移动和修改样式。")
-        case .number: L("点击放置编号；选择已有编号可移动、修改样式或按 Delete 删除。")
-        case .redaction: L("不透明黑色覆盖，始终显示在其他标注上方。")
-        case .highlight: L("固定35%透明度，叠色突出内容。")
-        default: nil
-        }
     }
 
     private func select(_ tool: EditingTool) {
@@ -350,51 +323,72 @@ private struct ToolbarDivider: View {
 private struct EditingMenuCircleGlyph: View {
     let symbol: String
     let active: Bool
+    var showChevron = false
+    var subtle = false
     @State private var hovering = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 13.5, weight: active ? .semibold : .regular))
-            .frame(width: EditingToolbarMetrics.buttonSize, height: EditingToolbarMetrics.buttonSize)
-            .foregroundStyle(active ? Color.accentColor : Color.primary)
-            .background(
-                active ? Color.accentColor.opacity(0.18) : (hovering ? Color.primary.opacity(0.09) : Color.clear),
-                in: Circle()
-            )
-            .overlay {
-                if active {
-                    Circle().strokeBorder(
-                        Color.accentColor.opacity(contrast == .increased ? 0.85 : 0.45),
-                        lineWidth: contrast == .increased ? 1.5 : 1
-                    )
-                }
+        ZStack(alignment: .bottomTrailing) {
+            Image(systemName: symbol)
+                .font(.system(size: 13.5, weight: active ? .semibold : .regular))
+                .frame(width: EditingToolbarMetrics.buttonSize, height: EditingToolbarMetrics.buttonSize)
+            if showChevron {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 6.5, weight: .bold))
+                    .offset(x: -3, y: -3)
             }
-            .contentShape(Circle())
-            .onHover { hovering = $0 }
+        }
+        .foregroundStyle(active ? Color.accentColor : (subtle && !hovering ? Color.secondary : Color.primary))
+        .frame(width: EditingToolbarMetrics.buttonSize, height: EditingToolbarMetrics.buttonSize)
+        .background(
+            active ? Color.accentColor.opacity(0.18) : (hovering ? Color.primary.opacity(0.09) : Color.clear),
+            in: Circle()
+        )
+        .overlay {
+            if active {
+                Circle().strokeBorder(
+                    Color.accentColor.opacity(contrast == .increased ? 0.85 : 0.45),
+                    lineWidth: contrast == .increased ? 1.5 : 1
+                )
+            }
+        }
+        .contentShape(Circle())
+        .onHover { hovering = $0 }
+    }
+}
+
+private struct EditingBorderlessMenu<MenuContent: View, LabelContent: View>: View {
+    let help: String
+    let accessibilityLabel: String
+    var value: String? = nil
+    @ViewBuilder let menuContent: () -> MenuContent
+    @ViewBuilder let label: () -> LabelContent
+
+    var body: some View {
+        Menu(content: menuContent, label: label)
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(help)
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityValue(value ?? "")
     }
 }
 
 private struct EditingMenuPillButton<MenuContent: View>: View {
     let symbol: String
     let active: Bool
+    var showChevron = false
     let help: String
     let label: String
     let value: String
     @ViewBuilder let menuContent: () -> MenuContent
 
     var body: some View {
-        Menu {
-            menuContent()
-        } label: {
-            EditingMenuCircleGlyph(symbol: symbol, active: active)
+        EditingBorderlessMenu(help: help, accessibilityLabel: label, value: value, menuContent: menuContent) {
+            EditingMenuCircleGlyph(symbol: symbol, active: active, showChevron: showChevron)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(help)
-        .accessibilityLabel(label)
-        .accessibilityValue(value)
     }
 }
 
@@ -410,73 +404,6 @@ private struct ZoomPillLabel: View {
             .frame(height: 24)
             .background(Color.accentColor.opacity(hovering ? 0.22 : 0.14), in: Capsule())
             .onHover { hovering = $0 }
-    }
-}
-
-private struct MoreOrZoomLabel: View {
-    let isZoomed: Bool
-    let zoomStatus: String
-    @State private var hovering = false
-
-    var body: some View {
-        if isZoomed {
-            ZoomPillLabel(zoomStatus: zoomStatus)
-        } else {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 13.5, weight: .regular))
-                .foregroundStyle(hovering ? .primary : .secondary)
-                .frame(width: EditingToolbarMetrics.buttonSize, height: EditingToolbarMetrics.buttonSize)
-                .background(hovering ? Color.primary.opacity(0.09) : Color.clear, in: Circle())
-                .contentShape(Circle())
-                .onHover { hovering = $0 }
-        }
-    }
-}
-
-/// Grouped tool button with a tiny corner chevron indicator opening a native menu.
-private struct EditingGroupMenuButton<MenuContent: View>: View {
-    let symbol: String
-    let active: Bool
-    let label: String
-    let help: String
-    @ViewBuilder let menuContent: () -> MenuContent
-    @State private var hovering = false
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        Menu {
-            menuContent()
-        } label: {
-            ZStack(alignment: .bottomTrailing) {
-                Image(systemName: symbol)
-                    .font(.system(size: 13.5, weight: active ? .semibold : .regular))
-                    .frame(width: EditingToolbarMetrics.buttonSize, height: EditingToolbarMetrics.buttonSize)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 6.5, weight: .bold))
-                    .offset(x: -3, y: -3)
-            }
-            .foregroundStyle(active ? Color.accentColor : Color.primary)
-            .frame(width: EditingToolbarMetrics.buttonSize, height: EditingToolbarMetrics.buttonSize)
-            .background(
-                active ? Color.accentColor.opacity(0.18) : (hovering ? Color.primary.opacity(0.09) : Color.clear),
-                in: Circle()
-            )
-            .overlay {
-                if active {
-                    Circle().strokeBorder(
-                        Color.accentColor.opacity(contrast == .increased ? 0.85 : 0.45),
-                        lineWidth: contrast == .increased ? 1.5 : 1
-                    )
-                }
-            }
-            .contentShape(Circle())
-            .onHover { hovering = $0 }
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help(help)
-        .accessibilityLabel(label)
     }
 }
 
@@ -590,9 +517,7 @@ struct EditingOptions: View {
                 if tool == .highlight {
                     StatusPill(text: "35%", tint: .secondary)
                     ToolbarDivider()
-                    if isWide { EditingColorSwatches(session: session) }
-                    EditingColorWell(session: session, panel: colorPanel)
-                        .frame(width: isWide ? 30 : 36, height: 22)
+                    colorControls(leadingDivider: false)
                 } else if tool == .blur {
                     blurSizePresets
                     if isWide {
@@ -607,34 +532,26 @@ struct EditingOptions: View {
                     }
                 } else if tool != .redaction {
                     if tool == .text || tool == .number {
-                        if isWide {
-                            fontSizePresets
-                            EditingStyleNumberField(session: session, key: \.fontSize, range: 8...96, label: L("字号"))
-                                .frame(width: 40, height: 22)
-                            ToolbarDivider()
-                            EditingColorSwatches(session: session)
-                        } else {
-                            EditingStyleNumberField(session: session, key: \.fontSize, range: 8...96, label: L("字号"))
-                                .frame(width: 44, height: 22)
-                        }
-                        EditingColorWell(session: session, panel: colorPanel)
-                            .frame(width: isWide ? 30 : 36, height: 22)
+                        if isWide { fontSizePresets }
+                        EditingStyleNumberField(session: session, key: \.fontSize, range: 8...96, label: L("字号"))
+                            .frame(width: isWide ? 40 : 44, height: 22)
+                        colorControls(leadingDivider: true)
                     } else {
-                        if isWide {
-                            strokeWidthPresets
-                            EditingStyleNumberField(session: session, key: \.width, range: 1...20, label: L("线条粗细"))
-                                .frame(width: 36, height: 22)
-                            ToolbarDivider()
-                            EditingColorSwatches(session: session)
-                        } else {
-                            EditingStyleNumberField(session: session, key: \.width, range: 1...20, label: L("线条粗细"))
-                                .frame(width: 44, height: 22)
-                        }
-                        EditingColorWell(session: session, panel: colorPanel)
-                            .frame(width: isWide ? 30 : 36, height: 22)
+                        if isWide { strokeWidthPresets }
+                        EditingStyleNumberField(session: session, key: \.width, range: 1...20, label: L("线条粗细"))
+                            .frame(width: isWide ? 36 : 44, height: 22)
+                        colorControls(leadingDivider: true)
                         if tool == .rectangle || tool == .ellipse {
                             ToolbarDivider()
-                            EditingFillToggle(filled: $session.style.filled, isEllipse: tool == .ellipse)
+                            EditingIconButton(
+                                symbol: tool == .ellipse
+                                    ? (session.style.filled ? "circle.fill" : "circle")
+                                    : (session.style.filled ? "square.fill" : "square"),
+                                label: L("填充"),
+                                help: L("填充"),
+                                selected: session.style.filled
+                            ) { session.style.filled.toggle() }
+                            .accessibilityValue(session.style.filled ? L("已选择") : L("未选择"))
                         }
                     }
                 }
@@ -644,7 +561,7 @@ struct EditingOptions: View {
         .padding(.horizontal, 10)
         .frame(height: EditingToolbarMetrics.barHeight)
         .fixedSize(horizontal: true, vertical: false)
-        .modifier(EditingSurface())
+        .v2GlassBackground(in: Capsule(), interactive: true, elevated: true)
         .id(session.styleControlID)
         .disabled(session.isEditingText)
         .environment(\.locale, Locale(identifier: localization.english ? "en" : "zh-Hans"))
@@ -661,17 +578,27 @@ struct EditingOptions: View {
         }
     }
 
+    @ViewBuilder private func colorControls(leadingDivider: Bool) -> some View {
+        if isWide {
+            if leadingDivider { ToolbarDivider() }
+            EditingColorSwatches(session: session)
+        }
+        EditingColorWell(session: session, panel: colorPanel)
+            .frame(width: isWide ? 30 : 36, height: 22)
+    }
+
     private var blurSizePresets: some View {
         HStack(spacing: 4) {
             ForEach([(CGFloat(14), CGFloat(6), "小"), (CGFloat(24), CGFloat(9), "中"), (CGFloat(40), CGFloat(13), "大")], id: \.0) { value, dotSize, name in
-                EditingDotPresetButton(
-                    dotSize: dotSize,
+                EditingPresetButton(
+                    shape: Circle(), width: 26, height: 26,
                     active: abs(session.style.brushSize - value) < 3,
                     help: "\(L(name)) · \(Int(value))pt",
                     label: "\(L("模糊画笔直径")) \(L(name))",
                     value: "\(Int(value))pt"
-                ) {
-                    session.style.brushSize = value
+                ) { session.style.brushSize = value } content: { hovering in
+                    Circle().fill(abs(session.style.brushSize - value) < 3 ? Color.accentColor : Color.primary.opacity(hovering ? 0.9 : 0.7))
+                        .frame(width: dotSize, height: dotSize)
                 }
             }
         }
@@ -681,14 +608,16 @@ struct EditingOptions: View {
         HStack(spacing: 4) {
             let current = session.effectiveStyle.width
             ForEach([(CGFloat(2), CGFloat(4), "细"), (CGFloat(4), CGFloat(7), "中"), (CGFloat(8), CGFloat(10), "粗")], id: \.0) { value, dotSize, name in
-                EditingDotPresetButton(
-                    dotSize: dotSize,
-                    active: abs(current - value) < 0.8,
+                let active = abs(current - value) < 0.8
+                EditingPresetButton(
+                    shape: Circle(), width: 26, height: 26,
+                    active: active,
                     help: "\(L(name)) · \(Int(value))pt",
                     label: "\(L("线条粗细")) \(L(name))",
                     value: "\(Int(value))pt"
-                ) {
-                    setStyle(\.width, value: value)
+                ) { setStyle(\.width, value: value) } content: { hovering in
+                    Circle().fill(active ? Color.accentColor : Color.primary.opacity(hovering ? 0.9 : 0.7))
+                        .frame(width: dotSize, height: dotSize)
                 }
             }
         }
@@ -698,11 +627,16 @@ struct EditingOptions: View {
         HStack(spacing: 2) {
             let current = session.effectiveStyle.fontSize
             ForEach([CGFloat(16), CGFloat(24), CGFloat(36)], id: \.self) { size in
-                EditingFontSizePresetButton(
-                    size: size,
-                    active: abs(current - size) < 1
-                ) {
-                    setStyle(\.fontSize, value: size)
+                let active = abs(current - size) < 1
+                EditingPresetButton(
+                    shape: RoundedRectangle(cornerRadius: 6), width: 26, height: 24,
+                    active: active,
+                    help: "\(L("字号")) \(Int(size))",
+                    label: "\(L("字号")) \(Int(size))"
+                ) { setStyle(\.fontSize, value: size) } content: { _ in
+                    Text("\(Int(size))")
+                        .font(.system(size: 11, weight: active ? .semibold : .regular, design: .monospaced))
+                        .foregroundStyle(active ? Color.accentColor : Color.primary)
                 }
             }
         }
@@ -716,67 +650,31 @@ struct EditingOptions: View {
     }
 }
 
-private struct EditingDotPresetButton: View {
-    let dotSize: CGFloat
+private struct EditingPresetButton<S: InsettableShape, Content: View>: View {
+    let shape: S
+    let width: CGFloat
+    let height: CGFloat
     let active: Bool
     let help: String
     let label: String
-    let value: String
+    var value: String? = nil
     let action: () -> Void
+    @ViewBuilder let content: (Bool) -> Content
     @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            Circle()
-                .fill(active ? Color.accentColor : Color.primary.opacity(hovering ? 0.9 : 0.7))
-                .frame(width: dotSize, height: dotSize)
-                .frame(width: 26, height: 26)
-                .background(
-                    active ? Color.accentColor.opacity(0.18) : (hovering ? Color.primary.opacity(0.08) : Color.clear),
-                    in: Circle()
-                )
-                .overlay {
-                    if active {
-                        Circle().strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
-                    }
-                }
-                .contentShape(Circle())
+            content(hovering)
+                .frame(width: width, height: height)
+                .background(active ? Color.accentColor.opacity(0.18) : (hovering ? Color.primary.opacity(0.08) : Color.clear), in: shape)
+                .overlay { if active { shape.strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1) } }
+                .contentShape(shape)
         }
         .buttonStyle(EditingPressStyle())
         .onHover { hovering = $0 }
         .help(help)
         .accessibilityLabel(label)
-        .accessibilityValue(value)
-    }
-}
-
-private struct EditingFontSizePresetButton: View {
-    let size: CGFloat
-    let active: Bool
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            Text("\(Int(size))")
-                .font(.system(size: 11, weight: active ? .semibold : .regular, design: .monospaced))
-                .foregroundStyle(active ? Color.accentColor : Color.primary)
-                .frame(width: 26, height: 24)
-                .background(
-                    active ? Color.accentColor.opacity(0.18) : (hovering ? Color.primary.opacity(0.08) : Color.clear),
-                    in: RoundedRectangle(cornerRadius: 6)
-                )
-                .overlay {
-                    if active {
-                        RoundedRectangle(cornerRadius: 6).strokeBorder(Color.accentColor.opacity(0.45), lineWidth: 1)
-                    }
-                }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(EditingPressStyle())
-        .onHover { hovering = $0 }
-        .help("\(L("字号")) \(Int(size))")
-        .accessibilityLabel("\(L("字号")) \(Int(size))")
+        .accessibilityValue(value ?? "")
     }
 }
 
@@ -853,47 +751,5 @@ private struct EditingColorSwatchButton: View {
         .help(L(name))
         .accessibilityLabel(L(name))
         .accessibilityValue(selected ? L("已选择") : L("未选择"))
-    }
-}
-
-private struct EditingFillToggle: View {
-    @Binding var filled: Bool
-    let isEllipse: Bool
-    @State private var hovering = false
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        Button {
-            filled.toggle()
-        } label: {
-            Image(systemName: isEllipse ? (filled ? "circle.fill" : "circle") : (filled ? "square.fill" : "square"))
-                .font(.system(size: 13.5, weight: filled ? .semibold : .regular))
-                .foregroundStyle(filled ? Color.accentColor : Color.primary)
-                .frame(width: EditingToolbarMetrics.buttonSize, height: EditingToolbarMetrics.buttonSize)
-                .background(
-                    filled ? Color.accentColor.opacity(0.18) : (hovering ? Color.primary.opacity(0.09) : .clear),
-                    in: Circle()
-                )
-                .overlay {
-                    if filled {
-                        Circle().strokeBorder(
-                            Color.accentColor.opacity(contrast == .increased ? 0.85 : 0.45),
-                            lineWidth: contrast == .increased ? 1.5 : 1
-                        )
-                    }
-                }
-                .contentShape(Circle())
-        }
-        .buttonStyle(EditingPressStyle())
-        .onHover { hovering = $0 }
-        .help(L("填充"))
-        .accessibilityLabel(L("填充"))
-        .accessibilityValue(filled ? L("已选择") : L("未选择"))
-    }
-}
-
-private struct EditingSurface: ViewModifier {
-    func body(content: Content) -> some View {
-        content.v2GlassBackground(in: Capsule(), interactive: true, elevated: true)
     }
 }

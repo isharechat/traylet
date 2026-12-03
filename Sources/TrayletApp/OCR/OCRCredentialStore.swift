@@ -12,10 +12,6 @@ import Foundation
     private let service: String
     private let account = "ocr-ai-api-key"
 
-    convenience init(directory: URL, service: String = "local.traylet.app.ocr") {
-        self.init(vault: LocalEncryptedCredentialVault(directory: directory), service: service)
-    }
-
     init(vault: LocalEncryptedCredentialVault, service: String = "local.traylet.app.ocr") {
         self.vault = vault
         self.service = service

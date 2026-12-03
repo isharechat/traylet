@@ -5,11 +5,12 @@ import ImageIO
 struct ClipboardContent: Codable, Equatable, Sendable {
     var representations: [String: Data]
     static let textType = "public.utf8-plain-text"
-    static let allowed = Set([textType, "public.rtf", "public.html", "public.png", "public.tiff", "public.jpeg"])
+    static let imageTypes = ["public.png", "public.tiff", "public.jpeg"]
+    static let allowed = Set([textType, "public.rtf", "public.html"] + imageTypes)
     static func text(_ value: String) -> Self { Self(representations: [textType: Data(value.utf8)]) }
     var plainText: String? { representations[Self.textType].flatMap { String(data: $0, encoding: .utf8) } }
     var byteCount: Int { representations.values.reduce(0) { $0 + $1.count } }
-    var imageData: Data? { ["public.png", "public.tiff", "public.jpeg"].compactMap { representations[$0] }.first }
+    var imageData: Data? { Self.imageTypes.lazy.compactMap { representations[$0] }.first }
     var valid: Bool {
         guard !representations.isEmpty, Set(representations.keys).isSubset(of: Self.allowed), byteCount <= ClipboardPolicy.itemBytes else { return false }
         var hasText = false
@@ -17,7 +18,7 @@ struct ClipboardContent: Codable, Equatable, Sendable {
             guard let decoded = String(data: textData, encoding: .utf8) else { return false }
             hasText = !decoded.isEmpty
         }
-        let images = representations.filter { ["public.png", "public.tiff", "public.jpeg"].contains($0.key) }
+        let images = representations.filter { ClipboardCapturePolicy.imageTypes.contains($0.key) }
         guard hasText || !images.isEmpty else { return false }
         return images.allSatisfy { type, data in
             guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary), CGImageSourceGetCount(source) == 1, CGImageSourceGetType(source) as String? == type,
@@ -79,7 +80,7 @@ struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
     var application: String
     var plainText: String? { items.compactMap(\.plainText).joined(separator: "\n").nilIfEmpty }
     var byteCount: Int { items.reduce(0) { $0 + $1.byteCount } }
-    var imageData: Data? { items.compactMap(\.imageData).first }
+    var imageData: Data? { items.lazy.compactMap(\.imageData).first }
 
     nonisolated static func imagePixelSize(for data: Data) -> CGSize? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -141,6 +142,8 @@ struct ClipboardDisplay {
     let text: String
     /// One line of at most 200 characters for the row.
     let line: String?
+    /// Cached pixel dimensions for image entries so rows and headers never re-run ImageIO on hover/redraw.
+    let imagePixelSize: CGSize?
     /// True when the preview renders this as one scrollable line (a URL or an unbreakable ASCII
     /// token) instead of wrapping by column width. Cached here so the view never rescans the body.
     let singleLine: Bool
@@ -148,7 +151,10 @@ struct ClipboardDisplay {
         let text = entry.plainText ?? ""
         self.text = text
         line = text.isEmpty ? nil : String(text.prefix(200)).replacingOccurrences(of: "\n", with: " ")
-        if entry.imageData != nil { kind = .image; linkURL = nil; singleLine = false; return }
+        if let data = entry.imageData {
+            kind = .image; linkURL = nil; imagePixelSize = ClipboardEntry.imagePixelSize(for: data); singleLine = false; return
+        }
+        imagePixelSize = nil
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Normal text usually has a space near the start. Reject it before walking every grapheme
         // just to measure a long body that cannot be a standalone URL.
@@ -160,9 +166,7 @@ struct ClipboardDisplay {
         linkURL = validatedLink
         let looksLikeLink = validatedLink != nil
         kind = looksLikeLink ? .link : .text
-        let hasWhitespace = text.contains(where: \.isWhitespace)
-        let hasCJKBreak = text.contains(where: \.breaksLikeCJK)
-        singleLine = looksLikeLink || (!hasWhitespace && !hasCJKBreak && text.count > 80)
+        singleLine = looksLikeLink || (text.utf8.count > 80 && !text.contains(where: \.isWhitespace) && !text.contains(where: \.breaksLikeCJK) && text.count > 80)
     }
 }
 
@@ -191,7 +195,7 @@ struct ClipboardSettings: Codable, Equatable, Sendable {
 struct ClipboardCapturePolicy: Equatable, Sendable {
     var text = true
     var images = true
-    static let imageTypes: Set<String> = ["public.png", "public.tiff", "public.jpeg"]
+    static let imageTypes = Set(ClipboardContent.imageTypes)
     var hasEnabledType: Bool { text || images }
     func allows(_ types: Set<String>) -> Bool { types.isDisjoint(with: Self.imageTypes) ? text : images }
     func allows(_ items: [ClipboardContent]) -> Bool {

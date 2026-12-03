@@ -7,7 +7,7 @@ enum TranslationActionFeedback: Equatable, Sendable {
     case failure(String)
 }
 
-@MainActor final class TranslationConfiguration: ObservableObject {
+@MainActor final class TranslationConfiguration: ObservableObject, AIProviderConfiguring {
     /// Engines are configured side by side. The default engine always comes first in the window; the others follow `order`.
     @Published var engine: TranslationEngineChoice = .system {
         didSet { if !enabled.contains(engine) { enabled.insert(engine) }; changed() }
@@ -126,9 +126,28 @@ enum TranslationActionFeedback: Equatable, Sendable {
         }
     }
     var localizedStorageRecoveryNotice: String? {
-        guard let storageRecoveryNotice else { return nil }
-        if let recoveryBackupPath { return String(format: L("已恢复默认配置，原文件备份：%@"), recoveryBackupPath) }
-        return L(storageRecoveryNotice)
+        Self.localizedRecoveryNotice(storageRecoveryNotice, backupPath: recoveryBackupPath)
+    }
+    static func localizedRecoveryNotice(_ notice: String?, backupPath: String?) -> String? {
+        guard let notice else { return nil }
+        if let backupPath { return String(format: L("已恢复默认配置，原文件备份：%@"), backupPath) }
+        return L(notice)
+    }
+    static func applyActionResult(
+        _ result: TranslationAIResult,
+        action: TranslationAIAction,
+        models: inout [String],
+        feedback: inout [TranslationAIAction: TranslationActionFeedback]
+    ) {
+        switch result {
+        case .models(let items):
+            models = items
+            feedback[.models] = items.isEmpty ? .failure("服务返回空模型列表；可手动填写。") : .success
+        case .connected:
+            feedback[.connection] = .success
+        case .text:
+            feedback[action] = .success
+        }
     }
     func makeRequest(_ action: TranslationAIAction, content: String = "", source: String = "auto", target: String = "zh-Hans") throws -> TranslationAIRequest {
         let used = settings(for: action.engine)
@@ -164,15 +183,7 @@ enum TranslationActionFeedback: Equatable, Sendable {
         do {
             let result = try await client.perform(request)
             guard operationID == request.id, request.settings == settings(for: request.action.engine), !Task.isCancelled else { return }
-            switch result {
-            case .models(let items):
-                models = items
-                actionFeedback[.models] = items.isEmpty ? .failure("服务返回空模型列表；可手动填写。") : .success
-            case .connected:
-                actionFeedback[.connection] = .success
-            case .text:
-                actionFeedback[request.action] = .success
-            }
+            Self.applyActionResult(result, action: request.action, models: &models, feedback: &actionFeedback)
         } catch {
             guard operationID == request.id else { return }
             actionFeedback[request.action] = .failure(TranslationAIFailure.safeMessage(error))

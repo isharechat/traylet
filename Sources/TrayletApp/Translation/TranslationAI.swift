@@ -58,9 +58,6 @@ struct TranslationAIRequest: Equatable, Sendable, Identifiable {
     let target: String
     var destination: String { (try? settings.url(for: action).absoluteString) ?? "无效地址" }
     var instruction: String {
-        if action == .googleTranslate { return "Google 翻译免费网页接口：以表单发送原文与语言代码，返回译文；无需账号或密钥。" }
-        if action == .myMemoryTranslate { return "MyMemory 免费翻译记忆库：以查询参数发送原文片段与语言对，返回译文；无需账号或密钥。" }
-        if action == .deeplTranslate { return "DeepL 官方 API：以 JSON 发送原文、目标语言（以及指定的原文语言），返回译文。" }
         let trimmed = settings.customPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             return trimmed
@@ -248,32 +245,54 @@ final class TranslationURLTransport: NSObject, TranslationHTTPTransport, URLSess
 struct TranslationOpenAIClient: TranslationAIClient {
     let transport: any TranslationHTTPTransport
     init(transport: any TranslationHTTPTransport = TranslationURLTransport()) { self.transport = transport }
+    static func makeJSONRequest(url: URL, credential: String, authScheme: String = "Bearer", timeout: TimeInterval = 30, body: [String: Any]? = nil) throws -> URLRequest {
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        if !credential.isEmpty { request.setValue(authScheme + " " + credential, forHTTPHeaderField: "Authorization") }
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        return request
+    }
+
+    static func checkStatus(_ status: Int, authErrors: Bool = false, textTooLongOn413: Bool = false, quotaStatus: Int? = nil) throws {
+        switch status {
+        case 200...299: return
+        case 300...399: throw TranslationAIFailure.redirected
+        case 401 where authErrors, 403 where authErrors: throw TranslationAIFailure.unauthorized
+        case 413 where textTooLongOn413: throw TranslationAIFailure.textTooLong
+        case 429: throw TranslationAIFailure.rateLimited
+        default:
+            if let quotaStatus, status == quotaStatus { throw TranslationAIFailure.quotaExceeded }
+            throw TranslationAIFailure.server
+        }
+    }
+
+    static func decodeJSONResponse(_ data: Data, _ response: HTTPURLResponse, authErrors: Bool = true, textTooLongOn413: Bool = false, quotaStatus: Int? = nil) throws -> [String: Any] {
+        try checkStatus(response.statusCode, authErrors: authErrors, textTooLongOn413: textTooLongOn413, quotaStatus: quotaStatus)
+        guard data.count <= TranslationURLTransport.maximumResponseBytes else { throw TranslationAIFailure.oversized }
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw TranslationAIFailure.malformed }
+        return object
+    }
+
     func perform(_ operation: TranslationAIRequest) async throws -> TranslationAIResult {
         let url = try operation.settings.url(for: operation.action)
         if operation.action == .deeplTranslate { return try await performDeepL(operation, url: url) }
         if operation.action == .googleTranslate { return try await performGoogle(operation, url: url) }
         if operation.action == .myMemoryTranslate { return try await performMyMemory(operation, url: url) }
-        var request = URLRequest(url: url, timeoutInterval: 30)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        if !operation.settings.credential.isEmpty { request.setValue("Bearer " + operation.settings.credential, forHTTPHeaderField: "Authorization") }
+        let body: [String: Any]?
         if operation.action == .translate {
             guard operation.content.utf8.count <= 128 * 1024 else { throw TranslationAIFailure.oversized }
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            let body: [String: Any] = ["model": operation.settings.model, "stream": false, "messages": [["role": "system", "content": operation.instruction], ["role": "user", "content": operation.content]]]
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            body = ["model": operation.settings.model, "stream": false, "messages": [["role": "system", "content": operation.instruction], ["role": "user", "content": operation.content]]]
+        } else {
+            body = nil
         }
+        let request = try Self.makeJSONRequest(url: url, credential: operation.settings.credential, body: body)
         let (data, response) = try await transport.send(request)
         try Task.checkCancellation()
-        switch response.statusCode {
-        case 200...299: break
-        case 300...399: throw TranslationAIFailure.redirected
-        case 401, 403: throw TranslationAIFailure.unauthorized
-        case 429: throw TranslationAIFailure.rateLimited
-        default: throw TranslationAIFailure.server
-        }
-        guard data.count <= 2 * 1024 * 1024 else { throw TranslationAIFailure.oversized }
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw TranslationAIFailure.malformed }
+        let object = try Self.decodeJSONResponse(data, response)
         if operation.action == .models || operation.action == .connection {
             guard let rows = object["data"] as? [[String: Any]] else { throw TranslationAIFailure.malformed }
             let models = Array(Set(rows.compactMap { $0["id"] as? String }.filter { !$0.isEmpty && $0.utf8.count <= 256 })).sorted()
@@ -303,9 +322,7 @@ struct TranslationOpenAIClient: TranslationAIClient {
     /// Follows up to 3 redirects only across trusted HTTPS Google Translate hosts without ever attaching credentials.
     private func performGoogle(_ operation: TranslationAIRequest, url: URL) async throws -> TranslationAIResult {
         guard operation.content.utf16.count <= TranslationFreeLanguages.googleLimit else { throw TranslationAIFailure.textTooLong }
-        guard let target = TranslationFreeLanguages.google(operation.target) else { throw TranslationAIFailure.unsupportedLanguage }
-        var source = "auto"
-        if operation.source != "auto" { guard let code = TranslationFreeLanguages.google(operation.source) else { throw TranslationAIFailure.unsupportedLanguage }; source = code }
+        let (source, target) = try TranslationFreeLanguages.resolvePair(source: operation.source, target: operation.target, auto: "auto")
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw TranslationAIFailure.invalidEndpoint }
         var queryItems: [URLQueryItem] = [.init(name: "client", value: "gtx"), .init(name: "sl", value: source), .init(name: "tl", value: target), .init(name: "dt", value: "t")]
         let useGET = operation.content.utf8.count <= 1500
@@ -357,8 +374,8 @@ struct TranslationOpenAIClient: TranslationAIClient {
                 current = next
                 continue
             }
-            try Self.check(response.statusCode)
-            guard data.count <= 2 * 1024 * 1024, let object = try? JSONSerialization.jsonObject(with: data) as? [Any],
+            try Self.checkStatus(response.statusCode, textTooLongOn413: true)
+            guard data.count <= TranslationURLTransport.maximumResponseBytes, let object = try? JSONSerialization.jsonObject(with: data) as? [Any],
                   let rows = object.first as? [Any] else { throw TranslationAIFailure.malformed }
             let text = rows.compactMap { ($0 as? [Any])?.first as? String }.joined()
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationAIFailure.malformed }
@@ -370,20 +387,16 @@ struct TranslationOpenAIClient: TranslationAIClient {
     /// MyMemory accepts at most 500 bytes per query, so longer text is sent as consecutive pieces and joined by line.
     private func performMyMemory(_ operation: TranslationAIRequest, url: URL) async throws -> TranslationAIResult {
         guard operation.content.utf8.count <= TranslationFreeLanguages.myMemoryLimit else { throw TranslationAIFailure.textTooLong }
-        guard let target = TranslationFreeLanguages.myMemory(operation.target) else { throw TranslationAIFailure.unsupportedLanguage }
-        var source = "Autodetect"
-        if operation.source != "auto" { guard let code = TranslationFreeLanguages.myMemory(operation.source) else { throw TranslationAIFailure.unsupportedLanguage }; source = code }
+        let (source, target) = try TranslationFreeLanguages.resolvePair(source: operation.source, target: operation.target, auto: "Autodetect")
         var results: [String] = []
         for piece in TranslationFreeLanguages.pieces(operation.content, maxBytes: 450) {
             try Task.checkCancellation()
             guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw TranslationAIFailure.invalidEndpoint }
             parts.queryItems = [.init(name: "q", value: piece), .init(name: "langpair", value: source + "|" + target)]
             guard let final = parts.url else { throw TranslationAIFailure.invalidEndpoint }
-            var request = URLRequest(url: final, timeoutInterval: 30)
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            let request = try Self.makeJSONRequest(url: final, credential: "")
             let (data, response) = try await transport.send(request)
-            try Self.check(response.statusCode)
-            guard data.count <= 2 * 1024 * 1024, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw TranslationAIFailure.malformed }
+            let object = try Self.decodeJSONResponse(data, response, authErrors: false, textTooLongOn413: true)
             if object["quotaFinished"] as? Bool == true { throw TranslationAIFailure.quotaExceeded }
             let status = (object["responseStatus"] as? Int) ?? Int(object["responseStatus"] as? String ?? "") ?? 200
             if status == 429 { throw TranslationAIFailure.quotaExceeded }
@@ -393,15 +406,6 @@ struct TranslationOpenAIClient: TranslationAIClient {
         let text = results.joined(separator: "\n")
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationAIFailure.malformed }
         return .text(text)
-    }
-    private static func check(_ status: Int) throws {
-        switch status {
-        case 200...299: return
-        case 300...399: throw TranslationAIFailure.redirected
-        case 413: throw TranslationAIFailure.textTooLong
-        case 429: throw TranslationAIFailure.rateLimited
-        default: throw TranslationAIFailure.server
-        }
     }
 
     /// DeepL official API v2: POST {text:[…], target_lang[, source_lang]} with `Authorization: DeepL-Auth-Key`, read {translations:[{text}]}.
@@ -413,25 +417,11 @@ struct TranslationOpenAIClient: TranslationAIClient {
             guard let source = TranslationDeepLLanguages.source(operation.source) else { throw TranslationAIFailure.unsupportedLanguage }
             body["source_lang"] = source
         }
-        var request = URLRequest(url: url, timeoutInterval: 30)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("DeepL-Auth-Key " + operation.settings.credential, forHTTPHeaderField: "Authorization")
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let request = try Self.makeJSONRequest(url: url, credential: operation.settings.credential, authScheme: "DeepL-Auth-Key", body: body)
         let (data, response) = try await transport.send(request)
         try Task.checkCancellation()
-        switch response.statusCode {
-        case 200...299: break
-        case 300...399: throw TranslationAIFailure.redirected
-        case 401, 403: throw TranslationAIFailure.unauthorized
-        case 413: throw TranslationAIFailure.textTooLong
-        case 429: throw TranslationAIFailure.rateLimited
-        case 456: throw TranslationAIFailure.quotaExceeded
-        default: throw TranslationAIFailure.server
-        }
-        guard data.count <= 2 * 1024 * 1024, let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let rows = object["translations"] as? [[String: Any]], let text = rows.first?["text"] as? String,
+        let object = try Self.decodeJSONResponse(data, response, authErrors: true, textTooLongOn413: true, quotaStatus: 456)
+        guard let rows = object["translations"] as? [[String: Any]], let text = rows.first?["text"] as? String,
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationAIFailure.malformed }
         return .text(text)
     }
@@ -453,10 +443,13 @@ enum TranslationDeepLLanguages {
 enum TranslationFreeLanguages {
     static let googleLimit = 8000
     static let myMemoryLimit = 4000
-    static func google(_ language: String) -> String? {
-        switch language { case "zh-Hans": "zh-CN"; case "zh-Hant": "zh-TW"; default: language.isEmpty ? nil : language }
+    static func resolvePair(source: String, target: String, auto: String) throws -> (source: String, target: String) {
+        guard let targetCode = code(target) else { throw TranslationAIFailure.unsupportedLanguage }
+        if source == "auto" { return (auto, targetCode) }
+        guard let sourceCode = code(source) else { throw TranslationAIFailure.unsupportedLanguage }
+        return (sourceCode, targetCode)
     }
-    static func myMemory(_ language: String) -> String? {
+    private static func code(_ language: String) -> String? {
         switch language { case "zh-Hans": "zh-CN"; case "zh-Hant": "zh-TW"; default: language.isEmpty ? nil : language }
     }
     /// Splits text into pieces of at most `maxBytes` UTF-8 bytes, preferring line breaks, then sentence ends, then any character.

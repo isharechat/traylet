@@ -4,27 +4,13 @@ import SwiftUI
 struct SettingsGroup<Content: View>: View {
     var footer: String?
     @ViewBuilder var content: () -> Content
-    @Environment(\.colorSchemeContrast) private var contrast
     var body: some View {
         VStack(alignment: .leading, spacing: Design.Space.xs + 2) {
             VStack(alignment: .leading, spacing: 0, content: content).padding(.horizontal, Design.Space.m + 2)
-                .frame(maxWidth: .infinity, alignment: .leading).v2SettingsCard(contrast: contrast)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .v2GlassBackground(in: RoundedRectangle(cornerRadius: Design.Radius.card))
             if let footer { Text(footer).font(.caption).foregroundStyle(.secondary).padding(.horizontal, Design.Space.m + 2) }
         }
-    }
-}
-
-/// One settings row: title on the left, control on the right, at least 40pt tall.
-struct SettingsRow<Control: View>: View {
-    let title: String
-    @ViewBuilder var control: () -> Control
-    var body: some View { HStack(spacing: Design.Space.m) { Text(title); Spacer(minLength: Design.Space.m); control() }.frame(minHeight: 40) }
-}
-
-extension View {
-    /// The card fill and hairline used by every settings group.
-    func v2SettingsCard(contrast: ColorSchemeContrast) -> some View {
-        v2GlassBackground(in: RoundedRectangle(cornerRadius: Design.Radius.card))
     }
 }
 
@@ -197,4 +183,136 @@ struct PromptTextEditor: View {
         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: Design.Radius.control))
         .overlay(RoundedRectangle(cornerRadius: Design.Radius.control).stroke(Color(nsColor: .separatorColor).opacity(0.4)))
     }
+}
+
+/// Shared interface for OCR and Translation AI settings controllers.
+@MainActor protocol AIProviderConfiguring: ObservableObject {
+    var provider: TranslationAIProvider { get set }
+    var models: [String] { get }
+    var isBusy: Bool { get }
+    var storageIssue: String? { get }
+    var storageRecoveryRequested: Bool { get }
+    var storageRecoveryNotice: String? { get }
+    var localizedStorageRecoveryNotice: String? { get }
+    func isRunning(_ action: TranslationAIAction) -> Bool
+    func feedback(for action: TranslationAIAction) -> TranslationActionFeedback?
+    func runSettingsAction(_ action: TranslationAIAction)
+    func requestStorageRecovery()
+    func cancelStorageRecovery()
+    func confirmStorageRecovery()
+}
+
+/// Shared OpenAI-compatible provider/endpoint/model/API-key fields for OCR and Translation settings.
+struct AIProviderConfigFields<Config: AIProviderConfiguring>: View {
+    @ObservedObject var configuration: Config
+    @Binding var endpoint: String
+    @Binding var model: String
+    @Binding var credential: String
+    @Binding var showsModelPicker: Bool
+    var modelFieldFocused: FocusState<Bool>.Binding
+    let identifierPrefix: String
+    let onCommit: () -> Void
+
+    var body: some View {
+        Picker(L("提供商"), selection: $configuration.provider) {
+            ForEach(TranslationAIProvider.allCases) { Text(L($0.title)).tag($0) }
+        }
+        TextField(L("服务地址"), text: $endpoint, prompt: Text(verbatim: "https://example.com/v1"))
+            .disabled(configuration.provider == .openAI)
+            .onSubmit(onCommit)
+            .help(L("本机 HTTP 仅支持 localhost、127.0.0.1 或 ::1"))
+        AIModelComboField(
+            model: $model,
+            models: configuration.models,
+            showsPicker: $showsModelPicker,
+            focused: modelFieldFocused,
+            identifier: "\(identifierPrefix).model-list",
+            onCommit: onCommit
+        )
+        .onChange(of: configuration.models) { _, next in showsModelPicker = !next.isEmpty }
+        .onChange(of: configuration.feedback(for: .models)) { _, feedback in
+            if case .success? = feedback, !configuration.models.isEmpty { showsModelPicker = true }
+        }
+        SecureField(L("API Key"), text: $credential, prompt: Text(L("本机加密保存")))
+            .onSubmit(onCommit)
+    }
+}
+
+/// Shared Fetch Models + Test Connection action row for OpenAI-compatible AI settings.
+struct AIConfigActionRow<Config: AIProviderConfiguring>: View {
+    @ObservedObject var configuration: Config
+    let identifierPrefix: String
+    let onCommit: () -> Void
+    let onFocusModel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Spacer()
+            AISettingsActionButton(
+                isRunning: configuration.isRunning(.models), feedback: configuration.feedback(for: .models),
+                isBusy: configuration.isBusy, idle: "获取模型", running: "获取中…", success: "获取成功", failure: "获取失败",
+                help: "向当前服务地址请求模型列表，不发送原文、截图或剪贴板。", identifier: "\(identifierPrefix).fetch-models"
+            ) { onCommit(); onFocusModel(); configuration.runSettingsAction(.models) }
+            AISettingsActionButton(
+                isRunning: configuration.isRunning(.connection), feedback: configuration.feedback(for: .connection),
+                isBusy: configuration.isBusy, idle: "测试连接", running: "测试中…", success: "连接成功", failure: "连接失败",
+                help: "请求当前服务的模型列表，不发送原文、截图或剪贴板。", identifier: "\(identifierPrefix).test-connection"
+            ) { onCommit(); configuration.runSettingsAction(.connection) }
+        }
+    }
+}
+
+/// Shared corrupted-config recovery section for OCR and Translation settings.
+struct ConfigStorageRecoverySection<Config: AIProviderConfiguring>: View {
+    @ObservedObject var configuration: Config
+    @Binding var showsRecovery: Bool
+
+    var body: some View {
+        if configuration.storageIssue != nil || configuration.storageRecoveryNotice != nil {
+            Section {
+                if let issue = configuration.storageIssue {
+                    Label(L(issue), systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    Button(L("备份并恢复默认配置")) {
+                        configuration.requestStorageRecovery()
+                        showsRecovery = configuration.storageRecoveryRequested
+                    }
+                }
+                if let notice = configuration.storageRecoveryNotice {
+                    Text(configuration.localizedStorageRecoveryNotice ?? notice).textSelection(.enabled)
+                }
+            }
+        }
+    }
+}
+
+extension View {
+    func configStorageRecoveryAlert<Config: AIProviderConfiguring>(
+        for configuration: Config,
+        isPresented: Binding<Bool>,
+        message: String
+    ) -> some View {
+        alert(L("备份并恢复默认配置？"), isPresented: isPresented) {
+            Button(L("取消"), role: .cancel) { configuration.cancelStorageRecovery() }
+            Button(L("备份并恢复")) { configuration.confirmStorageRecovery() }
+        } message: {
+            Text(L(message))
+        }
+    }
+}
+
+@MainActor func debouncedDraftBinding(
+    _ draft: Binding<String>,
+    task: Binding<Task<Void, Never>?>,
+    commit: @escaping @MainActor () -> Void
+) -> Binding<String> {
+    Binding(get: { draft.wrappedValue }, set: { next in
+        guard draft.wrappedValue != next else { return }
+        draft.wrappedValue = next
+        task.wrappedValue?.cancel()
+        task.wrappedValue = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled else { return }
+            commit()
+        }
+    })
 }

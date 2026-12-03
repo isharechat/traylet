@@ -1,6 +1,4 @@
 import AppKit
-import ImageIO
-import TrayletCore
 import UniformTypeIdentifiers
 
 /// Pure sizing math for floating screenshots, kept separate so it can be unit tested.
@@ -31,6 +29,27 @@ enum FloatingImageZoom {
         }
         panels.append(panel)
         panel.orderFrontRegardless()
+        // Re-assert on the next turn so async editor dismissal / app-focus restoration cannot demote or hide the new sticker.
+        DispatchQueue.main.async { [weak self, weak panel] in
+            MainActor.assumeIsolated {
+                guard let self, let panel, self.panels.contains(where: { $0 === panel }),
+                      panel.isAlwaysOnTop || !panel.isVisible else { return }
+                panel.orderFrontRegardless()
+            }
+        }
+    }
+
+    /// Re-orders tracked stickers after activation-policy transitions (`.regular` <-> `.accessory`) that can otherwise hide panels.
+    func restorePanelsIfNeeded() {
+        guard !panels.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                for panel in self.panels where panel.isAlwaysOnTop || !panel.isVisible {
+                    panel.orderFrontRegardless()
+                }
+            }
+        }
     }
 
     func closeAll() {
@@ -47,22 +66,33 @@ enum FloatingImageZoom {
 /// A borderless, non-activating panel that floats above every space. It resizes with its window,
 /// and the image fills the content area, adapting to the window size.
 @MainActor final class FloatingImagePanel: NSPanel, NSWindowDelegate {
+    /// Sits above normal windows, other floating panels, and full-screen auxiliary layers without covering menus or capture overlays.
+    static let pinnedLevel = NSWindow.Level(rawValue: NSWindow.Level.mainMenu.rawValue - 1)
+    static let persistentCollectionBehavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+
     var onClose: (() -> Void)?
+    var isAlwaysOnTop = true {
+        didSet { applyAlwaysOnTop(orderFront: isAlwaysOnTop) }
+    }
     private let cgImage: CGImage
     private let imageView: FloatingImageView
+
+    override var canBecomeKey: Bool { true }
 
     init(cgImage: CGImage, initialFrame: CGRect) {
         self.cgImage = cgImage
         let pixelSize = CGSize(width: cgImage.width, height: cgImage.height)
         imageView = FloatingImageView(image: NSImage(cgImage: cgImage, size: pixelSize))
-        let contentSize = initialFrame.size.width > 0 && initialFrame.size.height > 0 ? initialFrame.size : FloatingImageZoom.minimumSize
+        let contentSize = FloatingImageZoom.clampedSize(
+            initialFrame.size.width > 0 && initialFrame.size.height > 0 ? initialFrame.size : FloatingImageZoom.minimumSize
+        )
         super.init(contentRect: CGRect(origin: .zero, size: contentSize),
                    styleMask: [.borderless, .resizable, .nonactivatingPanel],
                    backing: .buffered, defer: false)
         isReleasedWhenClosed = false
-        level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        collectionBehavior = Self.persistentCollectionBehavior
         hidesOnDeactivate = false
+        canHide = false
         isMovableByWindowBackground = true
         hasShadow = true
         backgroundColor = .clear
@@ -72,10 +102,19 @@ enum FloatingImageZoom {
         contentMaxSize = FloatingImageZoom.maximumSize
         contentView = imageView
         delegate = self
+        applyAlwaysOnTop(orderFront: false)
+        imageView.isAlwaysOnTop = { [weak self] in self?.isAlwaysOnTop ?? true }
+        imageView.onToggleAlwaysOnTop = { [weak self] in self?.isAlwaysOnTop.toggle() }
         imageView.onCopy = { [weak self] in self?.copyImage() }
         imageView.onSave = { [weak self] in self?.saveImage() }
         imageView.onClose = { [weak self] in self?.close() }
         setFrameOrigin(initialFrame.origin)
+    }
+
+    private func applyAlwaysOnTop(orderFront: Bool) {
+        isFloatingPanel = isAlwaysOnTop
+        level = isAlwaysOnTop ? Self.pinnedLevel : .normal
+        if orderFront { orderFrontRegardless() }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -85,7 +124,7 @@ enum FloatingImageZoom {
     private func copyImage() {
         let image = cgImage
         Task.detached(priority: .userInitiated) {
-            guard let data = Self.encodePNG(image) else { return }
+            guard let data = image.pngData() else { return }
             await MainActor.run {
                 let pasteboard = NSPasteboard.general
                 pasteboard.clearContents()
@@ -95,25 +134,19 @@ enum FloatingImageZoom {
     }
 
     private func saveImage() {
+        NSApp.activate(ignoringOtherApps: true)
         let savePanel = NSSavePanel()
         savePanel.allowedContentTypes = [.png]
         savePanel.nameFieldStringValue = L("Traylet.png")
+        savePanel.level = NSWindow.Level(rawValue: max(savePanel.level.rawValue, level.rawValue + 1))
         let image = cgImage
         savePanel.begin { result in
             guard result == .OK, let url = savePanel.url else { return }
             Task.detached(priority: .userInitiated) {
-                guard let data = Self.encodePNG(image) else { return }
+                guard let data = image.pngData() else { return }
                 try? data.write(to: url, options: .atomic)
             }
         }
-    }
-
-    nonisolated private static func encodePNG(_ image: CGImage) -> Data? {
-        let data = NSMutableData()
-        guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
-        CGImageDestinationAddImage(destination, image, nil)
-        guard CGImageDestinationFinalize(destination) else { return nil }
-        return data as Data
     }
 }
 
@@ -123,6 +156,8 @@ enum FloatingImageZoom {
     private let image: NSImage
     private let imageRatio: CGFloat
     private var trackingArea: NSTrackingArea?
+    var isAlwaysOnTop: (() -> Bool)?
+    var onToggleAlwaysOnTop: (() -> Void)?
     var onCopy: (() -> Void)?
     var onSave: (() -> Void)?
     var onClose: (() -> Void)?
@@ -168,9 +203,14 @@ enum FloatingImageZoom {
 
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
+        let pin = NSMenuItem(title: L("窗口置顶"), action: #selector(toggleAlwaysOnTop), keyEquivalent: "")
+        pin.state = (isAlwaysOnTop?() ?? true) ? .on : .off
+        pin.target = self
+        menu.addItem(pin)
+        menu.addItem(.separator())
         let copy = NSMenuItem(title: L("复制"), action: #selector(copyImage), keyEquivalent: "")
         let save = NSMenuItem(title: L("保存"), action: #selector(saveImage), keyEquivalent: "")
-        let delete = NSMenuItem(title: L("删除"), action: #selector(deleteImage), keyEquivalent: "")
+        let delete = NSMenuItem(title: L("删除"), action: #selector(closeImage), keyEquivalent: "")
         let close = NSMenuItem(title: L("关闭"), action: #selector(closeImage), keyEquivalent: "")
         for item in [copy, save, delete, close] { item.target = self; menu.addItem(item) }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
@@ -214,9 +254,9 @@ enum FloatingImageZoom {
         return NSCursor.frameResize(position: position, directions: .all)
     }
 
+    @objc private func toggleAlwaysOnTop() { onToggleAlwaysOnTop?() }
     @objc private func copyImage() { onCopy?() }
     @objc private func saveImage() { onSave?() }
-    @objc private func deleteImage() { onClose?() }
     @objc private func closeImage() { onClose?() }
 
     override func scrollWheel(with event: NSEvent) {

@@ -57,12 +57,9 @@ struct GlassSurface<S: InsettableShape>: ViewModifier {
 }
 
 extension View {
-    func v2Glass<S: InsettableShape>(in shape: S, interactive: Bool = false, elevated: Bool = false) -> some View {
-        modifier(GlassSurface(shape: shape, interactive: interactive, elevated: elevated))
-    }
     /// Glass drawn behind the view instead of around it, so the content (text, buttons, icons) is never part of the glass layer.
     func v2GlassBackground<S: InsettableShape>(in shape: S, interactive: Bool = false, elevated: Bool = false) -> some View {
-        background { Color.clear.v2Glass(in: shape, interactive: interactive, elevated: elevated) }
+        background { Color.clear.modifier(GlassSurface(shape: shape, interactive: interactive, elevated: elevated)) }
     }
 }
 
@@ -81,57 +78,11 @@ struct Mac27GlassCapsule<Content: View>: View {
     }
 }
 
-/// 36pt macOS 27 circular interactive Liquid Glass button.
-struct Mac27GlassCircleButton: View {
-    let symbol: String
-    let label: String
-    var help: String? = nil
-    var active = false
-    var tint: Color? = nil
-    var iconSize: CGFloat = 13.5
-    var disabled = false
-    let action: () -> Void
-    @State private var hovering = false
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: iconSize, weight: active ? .semibold : .regular))
-                .foregroundStyle(tint ?? (active ? Color.accentColor : Color.primary))
-                .frame(width: Design.Layout.capsuleHeight, height: Design.Layout.capsuleHeight)
-                .background(
-                    active ? Color.accentColor.opacity(hovering ? 0.22 : 0.16)
-                           : (hovering && !disabled ? Color.primary.opacity(0.06) : Color.clear),
-                    in: Circle()
-                )
-                .overlay {
-                    if active && contrast == .increased {
-                        Circle().strokeBorder(Color.accentColor, lineWidth: 1.5)
-                    }
-                }
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .opacity(disabled ? 0.4 : 1)
-        .onHover { hovering = $0 }
-        .help(L(help ?? label))
-        .accessibilityLabel(L(label))
-    }
-}
-
 /// Integrated unified toolbar with subtle translucent edge and bottom hairline.
 struct Mac27ToolbarBar<Content: View>: View {
     var leadingPadding: CGFloat = 16
     var trailingPadding: CGFloat = 14
-    @ObservedObject private var appearance = AppearanceState.shared
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.colorScheme) private var colorScheme
     @ViewBuilder var content: () -> Content
-
-    private var usesGlass: Bool { appearance.glassActive && !reduceTransparency && contrast != .increased }
 
     var body: some View {
         HStack(spacing: 8, content: content)
@@ -139,21 +90,17 @@ struct Mac27ToolbarBar<Content: View>: View {
             .padding(.trailing, trailingPadding)
             .frame(height: Design.Layout.toolbarHeight)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                if usesGlass {
-                    Rectangle().fill(.bar)
-                } else {
-                    Rectangle().fill(Design.SolidSurface.toolbar(for: colorScheme))
-                }
-            }
+            .mac27BarBackground()
             .overlay(alignment: .bottom) {
                 Divider()
             }
     }
 }
 
-/// Full-height translucent macOS 27 sidebar surface (transparent over window glass, harmonious soft neutral plane in solid mode).
-struct Mac27SidebarSurface: ViewModifier {
+/// Adaptive window surface background: translucent in glass mode, harmonious neutral fill in solid mode.
+struct Mac27PaneSurface: ViewModifier {
+    enum Kind { case sidebar, content, bar }
+    let kind: Kind
     @ObservedObject private var appearance = AppearanceState.shared
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
@@ -163,28 +110,23 @@ struct Mac27SidebarSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         content.background {
-            if !usesGlass {
-                Design.SolidSurface.sidebar(for: colorScheme)
-            }
-        }
-    }
-}
-
-/// Clean readable primary content surface for right/main window panes (no glass-on-glass nesting).
-struct Mac27ContentSurface: ViewModifier {
-    @ObservedObject private var appearance = AppearanceState.shared
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var usesGlass: Bool { appearance.glassActive && !reduceTransparency && contrast != .increased }
-
-    func body(content: Content) -> some View {
-        content.background {
-            if usesGlass {
-                Color(nsColor: .textBackgroundColor)
-            } else {
-                Design.SolidSurface.content(for: colorScheme)
+            switch kind {
+            case .sidebar:
+                if !usesGlass {
+                    Design.SolidSurface.sidebar(for: colorScheme)
+                }
+            case .content:
+                if usesGlass {
+                    Color(nsColor: .textBackgroundColor)
+                } else {
+                    Design.SolidSurface.content(for: colorScheme)
+                }
+            case .bar:
+                if usesGlass {
+                    Rectangle().fill(.bar)
+                } else {
+                    Rectangle().fill(Design.SolidSurface.toolbar(for: colorScheme))
+                }
             }
         }
     }
@@ -242,40 +184,30 @@ struct Mac27SegmentedControl<Option: Hashable & Identifiable>: View {
 }
 
 extension View {
-    func mac27SidebarSurface() -> some View { modifier(Mac27SidebarSurface()) }
-    func mac27ContentSurface() -> some View { modifier(Mac27ContentSurface()) }
+    func mac27SidebarSurface() -> some View { modifier(Mac27PaneSurface(kind: .sidebar)) }
+    func mac27ContentSurface() -> some View { modifier(Mac27PaneSurface(kind: .content)) }
+    func mac27BarBackground() -> some View { modifier(Mac27PaneSurface(kind: .bar)) }
 }
 
 /// Compact macOS-style capsule badge for status, metadata, and engine tags.
 struct StatusPill: View {
     let text: String
-    var symbol: String? = nil
     var tint: Color = .secondary
-    var prominent: Bool = false
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        HStack(spacing: 4) {
-            if let symbol {
-                Image(systemName: symbol)
-                    .font(.system(size: 10, weight: .semibold))
+        Text(text)
+            .font(.caption.weight(.medium))
+            .lineLimit(1)
+            .foregroundStyle(tint)
+            .padding(.horizontal, 8)
+            .frame(height: 20)
+            .background(tint.opacity(0.11), in: Capsule())
+            .overlay {
+                if contrast == .increased {
+                    Capsule().strokeBorder(tint.opacity(0.65), lineWidth: 1)
+                }
             }
-            Text(text)
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-        }
-        .foregroundStyle(tint)
-        .padding(.horizontal, 8)
-        .frame(height: 20)
-        .background(
-            tint.opacity(prominent ? 0.16 : 0.11),
-            in: Capsule()
-        )
-        .overlay {
-            if contrast == .increased {
-                Capsule().strokeBorder(tint.opacity(0.65), lineWidth: 1)
-            }
-        }
     }
 }
 
@@ -309,6 +241,61 @@ struct WorkspaceIconButton: View {
     }
 }
 
+/// Primary ⌘↩ gradient capsule CTA shared by OCR and Translation workspaces.
+struct PrimaryActionCapsuleButton: View {
+    let title: String
+    var height: CGFloat = 32
+    var horizontalPadding: CGFloat = 15
+    var disabled = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(L(title)).font(.callout.weight(.semibold)).foregroundStyle(.white).lineLimit(1).fixedSize()
+                .padding(.horizontal, horizontalPadding).frame(height: height)
+                .background(Color.accentColor.gradient, in: Capsule())
+                .shadow(color: Color.accentColor.opacity(disabled ? 0 : 0.25), radius: 4, y: 1)
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(.return, modifiers: .command)
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
+        .help(L(title) + " ⌘↩")
+    }
+}
+
+/// Compact inline orange warning banner with trailing action buttons.
+struct InlineWarningBanner<Actions: View>: View {
+    let message: String
+    @ViewBuilder var actions: () -> Actions
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+            Text(L(message)).font(.caption).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 4)
+            actions()
+        }
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: Design.Radius.control))
+    }
+}
+
+/// Invisible keyboard-shortcut trigger for SwiftUI windows.
+struct HiddenShortcut: View {
+    let key: KeyEquivalent
+    var modifiers: EventModifiers = []
+    let action: () -> Void
+    init(_ key: KeyEquivalent, modifiers: EventModifiers = [], action: @escaping () -> Void) {
+        self.key = key; self.modifiers = modifiers; self.action = action
+    }
+    var body: some View {
+        Button(action: action) { EmptyView() }
+            .keyboardShortcut(key, modifiers: modifiers)
+            .frame(width: 0, height: 0).opacity(0).accessibilityHidden(true)
+    }
+}
+
 /// Copy button that briefly confirms with a green checkmark after copying.
 struct CopyIconButton: View {
     let label: String
@@ -338,18 +325,6 @@ struct CopyIconButton: View {
             }
         }
         .onDisappear { resetTask?.cancel() }
-    }
-}
-
-extension View {
-    /// Unified focus border and subtle glow for workspace text panels.
-    func v2PanelFocusRing(focused: Bool) -> some View {
-        overlay(
-            RoundedRectangle(cornerRadius: Design.Radius.panel)
-                .strokeBorder(Color.accentColor.opacity(focused ? 0.85 : 0), lineWidth: focused ? 1.5 : 0)
-                .allowsHitTesting(false)
-        )
-        .shadow(color: focused ? Color.accentColor.opacity(0.14) : .clear, radius: 5)
     }
 }
 

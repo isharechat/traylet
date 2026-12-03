@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import TrayletCore
 
 /// Normalized, immutable RGBA8 pixels. Future native adapters must normalize color space and layout before returning these.
 struct ScrollPixelBuffer: Equatable, Sendable {
@@ -19,15 +18,19 @@ struct ScrollPixelBuffer: Equatable, Sendable {
     }
 
     func makeCGImage() -> CGImage? {
+        Self.makeCGImage(rgba: rgba, width: width, height: height)
+    }
+
+    static func makeCGImage(rgba: Data, width: Int, height: Int, colorSpace: CGColorSpace? = nil) -> CGImage? {
         guard let provider = CGDataProvider(data: rgba as CFData) else { return nil }
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let space = colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         return CGImage(
             width: width,
             height: height,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: rowBytes,
-            space: colorSpace,
+            bytesPerRow: width * 4,
+            space: space,
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider,
             decode: nil,

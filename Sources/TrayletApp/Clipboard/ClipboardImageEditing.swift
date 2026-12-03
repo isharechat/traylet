@@ -24,7 +24,7 @@ private actor ClipboardImageDecodeWorker {
             guard !data.isEmpty, data.count <= ClipboardPolicy.itemBytes,
                   let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
                   CGImageSourceGetCount(source) == 1,
-                  let type = CGImageSourceGetType(source) as String?, ["public.png", "public.jpeg", "public.tiff"].contains(type),
+                  let type = CGImageSourceGetType(source) as String?, ClipboardCapturePolicy.imageTypes.contains(type),
                   let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
                   let width = properties[kCGImagePropertyPixelWidth] as? Int,
                   let height = properties[kCGImagePropertyPixelHeight] as? Int,
@@ -44,15 +44,10 @@ private actor ClipboardImageDecodeWorker {
             let png: Data
             if type == "public.png" && orientation == 1 { png = data }
             else {
-                let output = NSMutableData()
-                guard let destination = CGImageDestinationCreateWithData(output, "public.png" as CFString, 1, nil) else {
-                    throw FeatureIssue.invalidInput("图片暂时无法打开。")
-                }
-                CGImageDestinationAddImage(destination, pixels, nil)
-                guard CGImageDestinationFinalize(destination), output.length <= 80 * 1_024 * 1_024 else {
+                guard let encoded = pixels.pngData(), encoded.count <= 80 * 1_024 * 1_024 else {
                     throw FeatureIssue.invalidInput("图片无效或超过安全尺寸。")
                 }
-                png = output as Data
+                png = encoded
             }
             try Task.checkCancellation()
             return ClipboardPreparedImage(image: try RasterImage(pngData: png), pixels: pixels)
