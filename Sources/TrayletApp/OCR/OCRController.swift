@@ -2,12 +2,58 @@ import AppKit
 import SwiftUI
 import Combine
 import ImageIO
+import VisionKit
 import TrayletCore
+
+struct LiveTextAnalysis: Equatable {
+    let id: UUID
+    let platformAnalysis: ImageAnalysis?
+
+    init(_ platformAnalysis: ImageAnalysis) {
+        self.id = UUID()
+        self.platformAnalysis = platformAnalysis
+    }
+
+    init(testingID: UUID) {
+        self.id = testingID
+        self.platformAnalysis = nil
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id == rhs.id && lhs.platformAnalysis === rhs.platformAnalysis
+    }
+}
+
+protocol LiveTextAnalyzing: Sendable {
+    var isSupported: Bool { get }
+    @MainActor func analyze(cgImage: CGImage?, nsImage: NSImage?) async throws -> LiveTextAnalysis?
+}
+
+struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
+    var isSupported: Bool { ImageAnalyzer.isSupported }
+
+    @MainActor func analyze(cgImage: CGImage?, nsImage: NSImage?) async throws -> LiveTextAnalysis? {
+        guard isSupported else { return nil }
+        let analyzer = ImageAnalyzer()
+        let configuration = ImageAnalyzer.Configuration([.text, .machineReadableCode])
+        let analysis: ImageAnalysis
+        if let cgImage {
+            analysis = try await analyzer.analyze(cgImage, orientation: .up, configuration: configuration)
+        } else if let nsImage {
+            analysis = try await analyzer.analyze(nsImage, orientation: .up, configuration: configuration)
+        } else {
+            return nil
+        }
+        return LiveTextAnalysis(analysis)
+    }
+}
 
 @MainActor final class OCRController: NSObject, ObservableObject, NSWindowDelegate {
     let configuration: OCRConfiguration
     @Published private(set) var image: RasterImage?
     @Published private(set) var previewImage: NSImage?
+    @Published private(set) var liveTextImageID = UUID()
+    @Published private(set) var liveTextAnalysis: LiveTextAnalysis?
     @Published var text = ""
     @Published private(set) var rawText = ""
     @Published var selectedEngine: OCREngineChoice
@@ -25,9 +71,11 @@ import TrayletCore
     var windowTitle: String { L("OCR 识别") }
     var isPresented: Bool { panel?.isVisible == true }
     var recognitionTaskHandle: Task<Void, Never>? { recognitionTask }
+    var liveTextTaskHandle: Task<Void, Never>? { liveTextTask }
 
     private let visionRecognizer: any TranslationRecognizing
     private let aiRecognizer: any OCRAIRecognizing
+    private let liveTextAnalyzer: any LiveTextAnalyzing
     private let writer: any TextOutputWriting
     private let speech: any TranslationSpeaking
     private let presentWindow: (NSPanel) -> Void
@@ -35,6 +83,7 @@ import TrayletCore
     private var backing: GlassWindowBacking?
     private var dismissal: NSObjectProtocol?
     private var recognitionTask: Task<Void, Never>?
+    private var liveTextTask: Task<Void, Never>?
     private var operationID: UUID?
     private var decodedImage: CGImage?
     private var observers: Set<AnyCancellable> = []
@@ -45,6 +94,7 @@ import TrayletCore
         aiRecognizer: any OCRAIRecognizing = OCROpenAIClient(),
         writer: any TextOutputWriting = SystemClipboardWriter(),
         speech: any TranslationSpeaking = TranslationLocalSpeech(),
+        liveTextAnalyzer: any LiveTextAnalyzing = VisionKitLiveTextAnalyzer(),
         presentWindow: @escaping (NSPanel) -> Void = { FloatingWindow.presentPanel($0) }
     ) {
         self.configuration = configuration
@@ -52,6 +102,7 @@ import TrayletCore
         self.selectedPreset = configuration.preset
         self.visionRecognizer = visionRecognizer
         self.aiRecognizer = aiRecognizer
+        self.liveTextAnalyzer = liveTextAnalyzer
         self.writer = writer
         self.speech = speech
         self.presentWindow = presentWindow
@@ -97,6 +148,9 @@ import TrayletCore
     }
 
     func setImage(_ image: RasterImage, decoded: CGImage? = nil) {
+        cancelLiveTextAnalysis()
+        let imageID = UUID()
+        self.liveTextImageID = imageID
         self.image = image
         if let decoded, decoded.width == image.width, decoded.height == image.height {
             self.decodedImage = decoded
@@ -106,6 +160,7 @@ import TrayletCore
             self.previewImage = NSImage(data: image.pngData)
         }
         self.zoomScale = 1.0
+        startLiveTextAnalysis(for: imageID)
     }
 
     @discardableResult
@@ -207,6 +262,7 @@ import TrayletCore
 
     func clear() {
         cancelRecognition()
+        cancelLiveTextAnalysis()
         text = ""
         rawText = ""
         notice = ""
@@ -310,6 +366,7 @@ import TrayletCore
 
     func cancel() {
         cancelRecognition()
+        cancelLiveTextAnalysis()
         stopSpeaking()
     }
 
@@ -321,6 +378,28 @@ import TrayletCore
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window === panel else { return }
         close()
+    }
+
+    private func startLiveTextAnalysis(for imageID: UUID) {
+        guard liveTextAnalyzer.isSupported else { return }
+        let cgImage = decodedImage
+        let nsImage = previewImage
+        guard cgImage != nil || nsImage != nil else { return }
+        let analyzer = liveTextAnalyzer
+        let task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result = try? await analyzer.analyze(cgImage: cgImage, nsImage: nsImage)
+            guard !Task.isCancelled, let self, self.liveTextImageID == imageID else { return }
+            self.liveTextAnalysis = result
+            self.liveTextTask = nil
+        }
+        liveTextTask = task
+    }
+
+    private func cancelLiveTextAnalysis() {
+        liveTextTask?.cancel()
+        liveTextTask = nil
+        liveTextAnalysis = nil
     }
 
     private func cancelRecognition() {

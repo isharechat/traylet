@@ -45,9 +45,11 @@ struct OCRWorkspaceView: View {
                     if let nsImage = controller.previewImage {
                         GeometryReader { geo in
                             ScrollView([.horizontal, .vertical]) {
-                                Image(nsImage: nsImage)
-                                    .resizable()
-                                    .aspectRatio(contentMode: .fit)
+                                LiveTextImageView(
+                                    image: nsImage,
+                                    imageID: controller.liveTextImageID,
+                                    analysis: controller.liveTextAnalysis?.platformAnalysis
+                                )
                                     .frame(
                                         width: max(geo.size.width - 24, 120) * controller.zoomScale,
                                         height: max(geo.size.height - 68, 120) * controller.zoomScale
