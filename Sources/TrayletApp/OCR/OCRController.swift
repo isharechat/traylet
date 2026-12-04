@@ -62,7 +62,8 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
     @Published private(set) var notice = ""
     @Published var showsPreview = true
     @Published private(set) var speaking = false
-    @Published var zoomScale: CGFloat = 1.0
+    @Published var zoom: ClipboardImageZoom = .fit
+    @Published var previewRatio: CGFloat = Design.Layout.ocrPreviewRatio
 
     var onTranslate: ((String, RasterImage?) -> Void)?
     var onRecapture: (() -> Void)?
@@ -72,6 +73,14 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
     var isPresented: Bool { panel?.isVisible == true }
     var recognitionTaskHandle: Task<Void, Never>? { recognitionTask }
     var liveTextTaskHandle: Task<Void, Never>? { liveTextTask }
+
+    var logicalImageSize: CGSize {
+        let scale = max(1.0, panel?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0)
+        if let image {
+            return CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
+        }
+        return previewImage?.size ?? .zero
+    }
 
     private let visionRecognizer: any TranslationRecognizing
     private let aiRecognizer: any OCRAIRecognizing
@@ -159,7 +168,7 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
             self.decodedImage = nil
             self.previewImage = NSImage(data: image.pngData)
         }
-        self.zoomScale = 1.0
+        self.zoom = .fit
         startLiveTextAnalysis(for: imageID)
     }
 
@@ -415,8 +424,8 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
         guard panel == nil else { return }
         let created = FloatingWindow.makePanel(
             title: windowTitle,
-            size: NSSize(width: 860, height: 540),
-            minSize: NSSize(width: 560, height: 440),
+            size: Self.initialPanelSize(visibleFrame: NSScreen.main?.visibleFrame),
+            minSize: Design.Layout.ocrMinWindowSize,
             delegate: self,
             rootView: OCRWorkspaceView(controller: self),
             onHide: { [weak self] in self?.close() }
@@ -424,6 +433,17 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
         panel = created.panel
         backing = created.backing
         dismissal = created.dismissal
+    }
+
+    static func initialPanelSize(visibleFrame: CGRect?) -> NSSize {
+        let preferred = Design.Layout.ocrWindowSize
+        let minimum = Design.Layout.ocrMinWindowSize
+        guard let visibleFrame, visibleFrame.width > 0, visibleFrame.height > 0 else {
+            return preferred
+        }
+        let width = min(preferred.width, max(minimum.width, floor(visibleFrame.width - 48)))
+        let height = min(preferred.height, max(minimum.height, floor(visibleFrame.height - 48)))
+        return NSSize(width: width, height: height)
     }
 
     private static func errorMessage(for error: Error) -> String {

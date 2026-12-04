@@ -1,9 +1,7 @@
 name: build-and-publish
 
-# Reusable build/publish pipeline shared by the tag/manual entry point
-# (macos-package.yml) and the automatic release-on-merge entry point
-# (release-on-merge.yml). Callers decide the mode; this workflow owns the
-# macOS build, signing, packaging, smoke check and GitHub release steps.
+# Reusable single-runner macOS build, sign, smoke-test, and release pipeline
+# shared by macos-package.yml and release-on-merge.yml.
 on:
   workflow_call:
     inputs:
@@ -12,11 +10,11 @@ on:
         type: string
         default: ''
       mode:
-        description: 'package | release-signed | release-preview'
+        description: 'auto | package | release-signed | release-preview'
         type: string
         required: true
       tag_name:
-        description: Release tag (required for release modes).
+        description: Release tag (required when mode is release-signed or release-preview).
         type: string
         default: ''
       release_note:
@@ -30,14 +28,61 @@ permissions:
 jobs:
   package:
     runs-on: xcode-27
+    permissions:
+      contents: write
+      actions: read
     steps:
       - name: Check out source
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.ref || github.ref }}
 
+      - name: Resolve build mode and toolchain key
+        id: resolve
+        run: |
+          mode="${{ inputs.mode }}"
+          tag_name="${{ inputs.tag_name }}"
+          release_note="${{ inputs.release_note }}"
+          if [[ "$mode" == "auto" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+              mode="package"
+            elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              version="$(<VERSION)"
+              tag="${GITHUB_REF_NAME#v}"
+              case "$tag" in
+                "$version") mode="release-signed" ;;
+                "$version-preview") mode="release-preview" ;;
+                *) echo "Tag $GITHUB_REF_NAME does not match VERSION $version" >&2; exit 1 ;;
+              esac
+              tag_name="$GITHUB_REF_NAME"
+              if [[ "$mode" == "release-preview" ]]; then
+                release_note="预览版本：未使用 Developer ID 签名，也未经过 Apple 公证，系统可能提示应用无法验证或已损坏。适合愿意自行排查的开发者，普通用户请等待正式签名版。"
+              else
+                release_note="已使用 Developer ID 签名并完成 Apple 公证。"
+              fi
+            else
+              mode="package"
+            fi
+          fi
+          swift_info="$(swift --version | head -n 1)"
+          echo "$swift_info"
+          {
+            echo "mode=$mode"
+            echo "tag_name=$tag_name"
+            echo "release_note=$release_note"
+            echo "swift=$(printf '%s' "$swift_info" | shasum -a 256 | cut -c1-12)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Cache SwiftPM build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.swift }}-${{ hashFiles('Package.swift', 'Sources/**/*.swift') }}
+          restore-keys: |
+            swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.swift }}-
+
       - name: Prepare Developer ID signing and notarization
-        if: inputs.mode == 'release-signed'
+        if: steps.resolve.outputs.mode == 'release-signed'
         env:
           CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
           CERTIFICATE_P12_PASSWORD: ${{ secrets.MACOS_DEVELOPER_ID_P12_PASSWORD }}
@@ -73,10 +118,7 @@ jobs:
           echo "TRAYLET_NOTARY_ISSUER_ID=$NOTARY_ISSUER_ID" >> "$GITHUB_ENV"
 
       - name: Package app
-        id: package
-        run: |
-          swift --version
-          scripts/package/package-ci.sh
+        run: scripts/package/package-ci.sh
 
       - name: Smoke check packaged app
         run: scripts/package/smoke-package.sh build/ci-artifacts/Traylet-macos-arm64-*/*.zip
@@ -91,26 +133,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  publish-release:
-    needs: package
-    if: inputs.mode == 'release-signed' || inputs.mode == 'release-preview'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - name: Download package
-        uses: actions/download-artifact@v5
-        with:
-          name: Traylet-macos-arm64-build-${{ github.run_number }}
-          path: release-assets
-
       - name: Create GitHub prerelease
+        if: steps.resolve.outputs.mode == 'release-signed' || steps.resolve.outputs.mode == 'release-preview'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG_NAME: ${{ inputs.tag_name }}
-          RELEASE_NOTE: ${{ inputs.release_note }}
+          TAG_NAME: ${{ steps.resolve.outputs.tag_name }}
+          RELEASE_NOTE: ${{ steps.resolve.outputs.release_note }}
         run: |
           if gh release view "$TAG_NAME" >/dev/null 2>&1; then
             echo "Release already exists for $TAG_NAME; refusing to replace it."
@@ -125,8 +154,8 @@ jobs:
             printf '\n也可以直接从源码构建：`scripts/package/build-from-source.sh`\n'
           } > "$RUNNER_TEMP/release-notes.md"
           gh release create "$TAG_NAME" \
-            release-assets/Traylet-macos-arm64-*/*.zip \
-            release-assets/Traylet-macos-arm64-*/*.sha256 \
+            build/ci-artifacts/Traylet-macos-arm64-*/*.zip \
+            build/ci-artifacts/Traylet-macos-arm64-*/*.sha256 \
             --verify-tag \
             --prerelease \
             --notes-file "$RUNNER_TEMP/release-notes.md" \

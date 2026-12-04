@@ -46,14 +46,19 @@ class AppAssemblyTests(unittest.TestCase):
     def test_release_channels_are_separated_by_tag(self):
         wrapper = (ROOT / '.github' / 'workflows' / 'macos-package.yml').read_text()
         shared = (ROOT / '.github' / 'workflows' / 'build-and-publish.yml').read_text()
+        self.assertIn('mode: auto', wrapper)
+        self.assertNotIn('runs-on: ubuntu-latest', wrapper)
         # An exact version tag maps to the signed channel; a -preview tag to preview.
-        self.assertIn('"$version") mode="release-signed"', wrapper)
-        self.assertIn('"$version-preview") mode="release-preview"', wrapper)
+        self.assertIn('"$version") mode="release-signed"', shared)
+        self.assertIn('"$version-preview") mode="release-preview"', shared)
         # The preview channel skips the notarization gate: Developer ID signing
         # runs only in the signed mode.
-        self.assertIn("inputs.mode == 'release-signed'", shared)
+        self.assertIn("steps.resolve.outputs.mode == 'release-signed'", shared)
         # The preview release must be labelled as unsigned.
-        self.assertIn('未使用 Developer ID 签名', wrapper)
+        self.assertIn('未使用 Developer ID 签名', shared)
+        # Release publishing runs directly in the macOS job without an extra runner roundtrip.
+        self.assertNotIn('publish-release:', shared)
+        self.assertIn('uses: actions/cache@v4', shared)
 
     def test_every_build_packages_and_uploads_an_artifact(self):
         workflow = (ROOT / '.github' / 'workflows' / 'build-and-publish.yml').read_text()

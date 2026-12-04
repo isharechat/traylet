@@ -34,7 +34,7 @@ fi
 
 evidence_dir="$workdir/evidence"
 mkdir -p "$evidence_dir"
-"$app/Contents/MacOS/Traylet" --v2-native-evidence "$evidence_dir"
+TRAYLET_NATIVE_EVIDENCE_SMOKE=1 "$app/Contents/MacOS/Traylet" --v2-native-evidence "$evidence_dir"
 if [[ ! -f "$evidence_dir/evidence-report.json" ]]; then
   print -u2 "Packaged binary did not produce an evidence report"
   exit 1

@@ -872,30 +872,26 @@ body.hc .ed-pop{box-shadow:0 0 0 1.5px var(--win-bd),0 10px 24px rgba(0,0,0,.3)}
 .tr-eng-btn.on{background:var(--acc-tint);color:var(--acc);box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--acc) 45%,transparent)}
 
 /* =========================================================
-   4. OCR WORKSPACE (Full-Height Preview Sidebar + 52pt Toolbar)
+   4. OCR WORKSPACE (54%/46% Resizable Split + Unobstructed Live Text Preview)
    ========================================================= */
-.ocr-win{width:860px;height:520px}
-.ocr-side{width:300px;transition:width var(--dur) var(--ease),opacity var(--dur) var(--ease)}
-.ocr-side.gone{width:0;overflow:hidden;border-right:0;opacity:0}
+.ocr-win{width:1040px;height:660px}
+.ocr-side{width:560px;min-width:350px;transition:width var(--dur) var(--ease),opacity var(--dur) var(--ease)}
+.ocr-side.gone{width:0;min-width:0;overflow:hidden;border-right:0;opacity:0}
 .ocr-prev{
   flex:1;min-height:0;overflow:auto;
-  padding:14px 16px 66px;
+  padding:16px;
   display:flex;align-items:center;justify-content:center;
 }
 .ocr-mock{
-  width:254px;background:#fff;color:#1d1d1f;
-  border-radius:10px;padding:14px;
-  box-shadow:0 3px 14px rgba(0,0,0,.14);
+  width:440px;background:#fff;color:#1d1d1f;
+  border-radius:6px;padding:18px 20px;
+  border:1px solid var(--sep);
+  box-shadow:0 3px 14px rgba(0,0,0,.10);
   transform-origin:center;transition:transform .15s var(--ease);
+  user-select:text;-webkit-user-select:text;cursor:text;
 }
-.ocr-mock b{display:block;font-size:12.5px;margin-bottom:6px;color:#111}
-.ocr-mock p{margin:0;font-size:11.5px;line-height:1.55;color:#444}
-.ocr-dock{
-  position:absolute;left:12px;right:12px;bottom:12px;
-  display:flex;align-items:center;justify-content:space-between;gap:6px;
-  pointer-events:none;
-}
-.ocr-dock > *{pointer-events:auto}
+.ocr-mock b{display:block;font-size:14px;margin-bottom:8px;color:#111}
+.ocr-mock p{margin:0;font-size:13px;line-height:1.6;color:#333}
 .ocr-main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg)}
 .ocr-body{flex:1;min-height:0;padding:14px 20px 10px;display:flex;flex-direction:column;gap:8px}
 .ocr-body-hdr{display:flex;align-items:center;gap:8px}
@@ -1271,26 +1267,26 @@ body.dark .st-row:hover{background:rgba(255,255,255,.06)}
     <div class="scr" id="s-ocr">
       <div class="mac-win ocr-win">
         <aside class="m27-sidebar ocr-side" id="ocr-side">
-          <div class="m27-sidebar-top">
+          <div class="m27-sidebar-top" style="gap:6px">
             <span class="stoplights"><i class="cl"></i><i class="mn"></i><i class="zm"></i></span>
+            <span style="flex:1"></span>
+            <div class="gl-pill" style="gap:2px">
+              <button class="gl-btn" id="ocr-zm" title="缩小 ⌘-" data-ic="zoomOut" data-sz="13"></button>
+              <span class="num" id="ocr-zval" style="min-width:36px;text-align:center;font-size:11.5px;color:var(--sec)">100%</span>
+              <button class="gl-btn" id="ocr-zp" title="放大 ⌘=" data-ic="zoomIn" data-sz="13"></button>
+              <button class="gl-btn" id="ocr-1x" style="font-size:11.5px;padding:0 7px" title="实际大小 ⌘1">1:1</button>
+              <button class="gl-btn on-acc" id="ocr-zr" style="font-size:11.5px;padding:0 7px" title="适应窗口 ⌘0">适应</button>
+            </div>
+            <div class="gl-pill" style="gap:2px">
+              <button class="gl-btn" id="ocr-recap" title="重新截图" data-ic="viewfinder" data-sz="13"></button>
+              <button class="gl-btn" id="ocr-imp" title="导入图片" data-ic="photo" data-sz="13"></button>
+            </div>
             <button class="gl-circle" id="ocr-col" title="收起原图" data-ic="sidebar" data-sz="14"></button>
           </div>
           <div class="ocr-prev">
             <div class="ocr-mock" id="ocr-mock">
               <b>Traylet Release Notes</b>
-              <p>Local-first macOS menu bar utility.<br>Vision OCR runs offline on Apple Silicon.<br><br>Shortcuts: ⌃⌥⇧O for OCR.</p>
-            </div>
-          </div>
-          <div class="ocr-dock">
-            <div class="gl-pill">
-              <button class="gl-btn" id="ocr-zm" title="缩小" data-ic="zoomOut" data-sz="13"></button>
-              <button class="gl-btn num" id="ocr-zval" style="min-width:44px;font-size:11.5px" title="重置视图">100%</button>
-              <button class="gl-btn" id="ocr-zp" title="放大" data-ic="zoomIn" data-sz="13"></button>
-              <button class="gl-btn" id="ocr-zr" title="适配视图" data-ic="fit" data-sz="13"></button>
-            </div>
-            <div class="gl-pill">
-              <button class="gl-btn" id="ocr-recap" title="重新截图" data-ic="viewfinder" data-sz="14"></button>
-              <button class="gl-btn" id="ocr-imp" title="导入图片" data-ic="photo" data-sz="14"></button>
+              <p>Local-first macOS menu bar utility.<br>Vision OCR runs offline on Apple Silicon.<br><br>Shortcuts: ⌃⌥⇧O for OCR · Drag text to select &amp; copy directly.</p>
             </div>
           </div>
         </aside>
@@ -1345,7 +1341,7 @@ Shortcuts: ⌃⌥⇧O for OCR.</textarea>
           </div>
         </section>
       </div>
-      <div class="hint">通顶原图毛玻璃侧栏（可折叠）+ 右侧 52pt 一体化顶栏（Liquid Glass 分段切换 Vision / AI OCR）</div>
+      <div class="hint">1040×660 默认窗体 · 54%/46% 可拖拽双栏 · 顶栏收纳缩放（适应 / 1:1）与图片操作 · 左侧无遮挡实况文本划选</div>
     </div>
 
     <!-- 5. Clipboard Master-Detail Split -->
@@ -1913,20 +1909,22 @@ document.getElementById('btn-demo-dialog').onclick=openSaveDialog;
   syncCount();renderEngs();
 })();
 
-// 4. OCR (Full-Height Preview Sidebar + 52pt Unified Toolbar)
+// 4. OCR (54%/46% Resizable Split + Top-Bar Zoom & Unobstructed Live Text Preview)
 (function(){
-  let zoom=1;
+  let zoom=1,mode='fit';
   const $=id=>document.getElementById(id);
   const txt=$('ocr-txt'),mock=$('ocr-mock'),side=$('ocr-side'),mainLights=$('ocr-main-lights'),expBtn=$('ocr-exp');
   function sync(){
     $('ocr-cnt').textContent=`${txt.value.length} 字符`;
     $('ocr-zval').textContent=`${Math.round(zoom*100)}%`;
+    $('ocr-zr').classList.toggle('on-acc',mode==='fit');
+    $('ocr-1x').classList.toggle('on-acc',mode!=='fit'&&Math.abs(zoom-1)<0.02);
     mock.style.transform=`scale(${zoom})`;
   }
-  $('ocr-zm').onclick=()=>{zoom=Math.max(.25,zoom-.25);sync()};
-  $('ocr-zp').onclick=()=>{zoom=Math.min(4,zoom+.25);sync()};
-  $('ocr-zr').onclick=()=>{zoom=1;sync()};
-  $('ocr-zval').onclick=()=>{zoom=1;sync()};
+  $('ocr-zm').onclick=()=>{mode='scale';zoom=Math.max(.25,+(zoom/1.25).toFixed(2));sync()};
+  $('ocr-zp').onclick=()=>{mode='scale';zoom=Math.min(4,+(zoom*1.25).toFixed(2));sync()};
+  $('ocr-zr').onclick=()=>{mode='fit';zoom=1;sync()};
+  $('ocr-1x').onclick=()=>{mode='scale';zoom=1;sync()};
   $('ocr-col').onclick=()=>{side.classList.add('gone');expBtn.style.display='inline-flex';mainLights.style.display='inline-flex'};
   $('ocr-exp').onclick=()=>{side.classList.remove('gone');expBtn.style.display='none';mainLights.style.display='none'};
   $('ocr-recap').onclick=()=>showTab('editor');

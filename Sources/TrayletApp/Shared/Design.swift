@@ -22,7 +22,10 @@ enum Design {
         static let capsuleHeight: CGFloat = 32
         static let trafficLightsClearance: CGFloat = 78
         static let settingsSidebarWidth: CGFloat = 224
-        static let ocrSidebarWidth: CGFloat = 300
+        static let ocrWindowSize = CGSize(width: 1040, height: 660)
+        static let ocrMinWindowSize = CGSize(width: 760, height: 480)
+        static let ocrPreviewRatio: CGFloat = 0.54
+        static let ocrMinPaneWidth: CGFloat = 370
     }
     /// Low-contrast harmonious neutral surfaces used when Liquid Glass is turned off or reduced transparency is active.
     enum SolidSurface {

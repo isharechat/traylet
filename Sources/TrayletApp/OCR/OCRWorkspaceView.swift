@@ -6,32 +6,111 @@ struct OCRWorkspaceView: View {
     @ObservedObject var controller: OCRController
     @ObservedObject private var localization = Localization.shared
     @State private var isDropTargeted = false
+    @State private var previewViewportSize: CGSize = .zero
+
+    private var naturalImageSize: CGSize {
+        controller.logicalImageSize
+    }
+
+    private var fitScale: CGFloat {
+        let base = naturalImageSize
+        guard base.width > 0, base.height > 0,
+              previewViewportSize.width > 32, previewViewportSize.height > 32 else { return 1.0 }
+        let maxW = previewViewportSize.width - 32
+        let maxH = previewViewportSize.height - 32
+        return min(1.0, min(maxW / base.width, maxH / base.height))
+    }
+
+    private var currentScale: CGFloat {
+        controller.zoom.effectiveScale(currentFitScale: fitScale)
+    }
 
     var body: some View {
-        HStack(spacing: 0) {
-            if controller.showsPreview {
-                previewPane
-                    .frame(width: Design.Layout.ocrSidebarWidth)
-                    .mac27SidebarSurface()
-                Divider()
+        GeometryReader { windowGeo in
+            let totalWidth = windowGeo.size.width
+            HStack(spacing: 0) {
+                if controller.showsPreview {
+                    previewPane
+                        .frame(width: clampedPreviewWidth(totalWidth: totalWidth))
+                        .mac27SidebarSurface()
+                    splitDivider(totalWidth: totalWidth)
+                }
+                resultPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .mac27ContentSurface()
             }
-            resultPane
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .mac27ContentSurface()
+            .coordinateSpace(name: "OCRWorkspaceSplit")
         }
         .ignoresSafeArea(.container, edges: .top)
         .background {
-            HiddenShortcut("c", modifiers: [.command, .shift]) {
-                if !controller.text.isEmpty && controller.phase != .recognizing { controller.copyText() }
+            Group {
+                HiddenShortcut("c", modifiers: [.command, .shift]) {
+                    if !controller.text.isEmpty && controller.phase != .recognizing { controller.copyText() }
+                }
+                if controller.showsPreview && controller.previewImage != nil {
+                    HiddenShortcut("=", modifiers: .command) {
+                        controller.zoom = controller.zoom.zoomIn(currentFitScale: fitScale)
+                    }
+                    HiddenShortcut("-", modifiers: .command) {
+                        controller.zoom = controller.zoom.zoomOut(currentFitScale: fitScale)
+                    }
+                    HiddenShortcut("0", modifiers: .command) {
+                        controller.zoom = .fit
+                    }
+                    HiddenShortcut("1", modifiers: .command) {
+                        controller.zoom = .scale(1.0)
+                    }
+                }
             }
         }
         .onDisappear { controller.cancel() }
     }
 
+    private func clampedPreviewWidth(totalWidth: CGFloat) -> CGFloat {
+        let available = max(0, totalWidth - 1)
+        let minPane = Design.Layout.ocrMinPaneWidth
+        guard available > minPane * 2 else {
+            return max(minPane, floor(available * controller.previewRatio))
+        }
+        let proposed = floor(available * controller.previewRatio)
+        return min(available - minPane, max(minPane, proposed))
+    }
+
+    private func splitDivider(totalWidth: CGFloat) -> some View {
+        ZStack {
+            Rectangle()
+                .fill(Color(nsColor: .separatorColor))
+                .frame(width: 1)
+            Color.clear
+                .frame(width: 7)
+                .contentShape(Rectangle())
+        }
+        .frame(width: 1)
+        .pointerStyle(.frameResize(position: .leading, directions: [.inward, .outward]))
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .named("OCRWorkspaceSplit"))
+                .onChanged { value in
+                    let available = max(1, totalWidth - 1)
+                    let minPane = Design.Layout.ocrMinPaneWidth
+                    let clampedX = available > minPane * 2
+                        ? min(available - minPane, max(minPane, value.location.x))
+                        : value.location.x
+                    controller.previewRatio = clampedX / available
+                }
+        )
+        .onTapGesture(count: 2) {
+            withAnimation(Design.Animation.snappy) {
+                controller.previewRatio = Design.Layout.ocrPreviewRatio
+            }
+        }
+    }
+
     private var previewPane: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 6) {
                 Spacer(minLength: 0)
+                zoomControlsCapsule
+                sourceActionsCapsule
                 WorkspaceIconButton(symbol: "sidebar.left", label: "收起原图", size: Design.Layout.capsuleHeight, iconSize: 13.5) {
                     withAnimation(Design.Animation.snappy) { controller.showsPreview = false }
                 }
@@ -40,64 +119,53 @@ struct OCRWorkspaceView: View {
             .padding(.trailing, 10)
             .frame(height: Design.Layout.toolbarHeight)
 
-            ZStack(alignment: .bottom) {
-                Group {
-                    if let nsImage = controller.previewImage {
-                        GeometryReader { geo in
-                            ScrollView([.horizontal, .vertical]) {
-                                LiveTextImageView(
-                                    image: nsImage,
-                                    imageID: controller.liveTextImageID,
-                                    analysis: controller.liveTextAnalysis?.platformAnalysis
-                                )
-                                    .frame(
-                                        width: max(geo.size.width - 24, 120) * controller.zoomScale,
-                                        height: max(geo.size.height - 68, 120) * controller.zoomScale
-                                    )
-                                    .padding(.horizontal, 12)
-                                    .padding(.top, 8)
-                                    .padding(.bottom, 60)
-                            }
+            ZStack {
+                if let nsImage = controller.previewImage {
+                    LiveTextImageView(
+                        image: nsImage,
+                        imageID: controller.liveTextImageID,
+                        analysis: controller.liveTextAnalysis?.platformAnalysis,
+                        naturalSize: naturalImageSize,
+                        magnification: currentScale,
+                        minMagnification: ClipboardImageZoom.minScale,
+                        maxMagnification: ClipboardImageZoom.maxScale,
+                        onViewportSizeChange: { previewViewportSize = $0 },
+                        onMagnificationChange: { controller.zoom = .scale(ClipboardImageZoom.clamped($0)) }
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 10) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.system(size: 28))
+                            .foregroundStyle(.secondary)
+                        Text(L("拖入或选择图片"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button(L("截图识别")) { controller.recapture() }
+                                .controlSize(.small)
+                            Button(L("选择图片")) { chooseImageFile() }
+                                .controlSize(.small)
                         }
-                    } else {
-                        VStack(spacing: 10) {
-                            Image(systemName: "photo.on.rectangle.angled")
-                                .font(.system(size: 28))
-                                .foregroundStyle(.secondary)
-                            Text(L("拖入或选择图片"))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            HStack(spacing: 8) {
-                                Button(L("截图识别")) { controller.recapture() }
-                                    .controlSize(.small)
-                                Button(L("选择图片")) { chooseImageFile() }
-                                    .controlSize(.small)
-                            }
-                        }
-                        .padding()
-                        .padding(.bottom, 48)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: Design.Radius.card)
-                                .strokeBorder(
-                                    isDropTargeted ? Color.accentColor : Color(nsColor: .separatorColor).opacity(0.45),
-                                    style: StrokeStyle(lineWidth: isDropTargeted ? 2 : 1, dash: [5, 4])
-                                )
-                                .padding(12)
-                                .padding(.bottom, 48)
-                        )
                     }
+                    .padding()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Design.Radius.card)
+                            .strokeBorder(
+                                isDropTargeted ? Color.accentColor : Color(nsColor: .separatorColor).opacity(0.45),
+                                style: StrokeStyle(lineWidth: isDropTargeted ? 2 : 1, dash: [5, 4])
+                            )
+                            .padding(16)
+                    )
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                previewDock
-                    .padding(.horizontal, 10)
-                    .padding(.bottom, 12)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay(
                 RoundedRectangle(cornerRadius: Design.Radius.card)
                     .strokeBorder(isDropTargeted ? Color.accentColor : Color.clear, lineWidth: 2)
-                    .padding(6)
+                    .padding(8)
+                    .allowsHitTesting(false)
             )
             .onDrop(of: [.fileURL, .image, .png], isTargeted: $isDropTargeted) { providers in
                 handleDrop(providers)
@@ -105,41 +173,76 @@ struct OCRWorkspaceView: View {
         }
     }
 
-    private var previewDock: some View {
-        HStack(spacing: 6) {
-            Mac27GlassCapsule(spacing: 2, horizontalPadding: 4) {
-                WorkspaceIconButton(symbol: "minus.magnifyingglass", label: "缩小", size: 26, iconSize: 12, disabled: controller.previewImage == nil) {
-                    controller.zoomScale = max(0.25, controller.zoomScale - 0.25)
-                }
-                Button { controller.zoomScale = 1.0 } label: {
-                    Text("\(Int((controller.zoomScale * 100).rounded()))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .frame(minWidth: 38).frame(height: 24)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .disabled(controller.previewImage == nil)
-                .help(L("重置视图"))
-                WorkspaceIconButton(symbol: "plus.magnifyingglass", label: "放大", size: 26, iconSize: 12, disabled: controller.previewImage == nil) {
-                    controller.zoomScale = min(4.0, controller.zoomScale + 0.25)
-                }
-                WorkspaceIconButton(symbol: "arrow.up.left.and.arrow.down.right", label: "重置视图", size: 26, iconSize: 11, disabled: controller.previewImage == nil) {
-                    controller.zoomScale = 1.0
-                }
+    private var zoomControlsCapsule: some View {
+        let hasImage = controller.previewImage != nil
+        let isFit = controller.zoom == .fit
+        let isActual = !isFit && abs(currentScale - 1.0) < 0.01
+        return Mac27GlassCapsule(spacing: 2, horizontalPadding: 4) {
+            WorkspaceIconButton(
+                symbol: "minus.magnifyingglass",
+                label: "缩小",
+                help: L("缩小") + " ⌘-",
+                size: 24,
+                iconSize: 11.5,
+                disabled: !hasImage || currentScale <= ClipboardImageZoom.minScale + 0.001
+            ) {
+                controller.zoom = controller.zoom.zoomOut(currentFitScale: fitScale)
             }
-
-            Spacer(minLength: 4)
-
-            Mac27GlassCapsule(spacing: 2, horizontalPadding: 4) {
-                WorkspaceIconButton(symbol: "camera.viewfinder", label: "重新截图") {
-                    controller.recapture()
-                }
-                WorkspaceIconButton(symbol: "photo.badge.plus", label: "导入图片") {
-                    chooseImageFile()
-                }
+            Text("\(controller.zoom.displayPercentage(currentFitScale: fitScale))%")
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(hasImage ? .secondary : .tertiary)
+                .frame(minWidth: 34)
+            WorkspaceIconButton(
+                symbol: "plus.magnifyingglass",
+                label: "放大",
+                help: L("放大") + " ⌘=",
+                size: 24,
+                iconSize: 11.5,
+                disabled: !hasImage || currentScale >= ClipboardImageZoom.maxScale - 0.001
+            ) {
+                controller.zoom = controller.zoom.zoomIn(currentFitScale: fitScale)
+            }
+            zoomModeButton(title: "1:1", active: hasImage && isActual, disabled: !hasImage, help: L("实际大小") + " ⌘1") {
+                controller.zoom = .scale(1.0)
+            }
+            zoomModeButton(title: L("适应"), active: hasImage && isFit, disabled: !hasImage, help: L("适应") + " ⌘0") {
+                controller.zoom = .fit
             }
         }
+    }
+
+    private var sourceActionsCapsule: some View {
+        Mac27GlassCapsule(spacing: 2, horizontalPadding: 4) {
+            WorkspaceIconButton(symbol: "camera.viewfinder", label: "重新截图", size: 26, iconSize: 12.5) {
+                controller.recapture()
+            }
+            WorkspaceIconButton(symbol: "photo.badge.plus", label: "导入图片", size: 26, iconSize: 12.5) {
+                chooseImageFile()
+            }
+        }
+    }
+
+    private func zoomModeButton(
+        title: String,
+        active: Bool,
+        disabled: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption2.weight(active ? .semibold : .regular))
+                .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .background(active ? Color.accentColor.opacity(0.16) : Color.clear, in: Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.4 : 1)
+        .fixedSize()
+        .help(help)
     }
 
     private var resultPane: some View {

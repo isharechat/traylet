@@ -11,7 +11,7 @@
 
 仓库中所有打包入口均调用 `scripts/package/assemble-app.sh` 完成 `Info.plist` 生成、图标与资源 bundle 写入以及整个 `.app` 的统一签名与严格验签（避免仅签二进制而未封印资源导致系统提示“已损坏”）。
 
-打包后的压缩包通过 `scripts/package/smoke-package.sh` 执行运行时冒烟验证：解压、`codesign --verify --deep --strict` 验签、核对包内版本号并实际启动应用二进制。
+打包后的压缩包通过 `scripts/package/smoke-package.sh` 执行运行时冒烟验证：解压、`codesign --verify --deep --strict` 验签、核对包内版本号并以 `TRAYLET_NATIVE_EVIDENCE_SMOKE=1` 实际启动应用二进制完成轻量离屏渲染自检。
 
 ## 本地构建与交付
 
@@ -29,7 +29,7 @@
 
 ## GitHub Actions 双通道发布
 
-流水线定义在 `.github/workflows/build-and-publish.yml`，由 `macos-package.yml` 与 `release-on-merge.yml` 调用，运行于 Xcode 27 `arm64` runner：
+流水线定义在 `.github/workflows/build-and-publish.yml`，由 `macos-package.yml` 与 `release-on-merge.yml` 调用，在单个 Xcode 27 `arm64` runner 内配合 SwiftPM `.build` 缓存完成构建、签名、快速冒烟验证、产物归档与 Release 发布：
 
 - **正式通道（`v<VERSION>` tag）**：要求配置完整的 Apple Developer ID 证书与 App Store Connect API Key secrets，完成签名、Apple 公证、票据固定（staple）与 Gatekeeper 评估后发布正式 Release；缺少任一凭据即失败退出。
 - **预览通道（`v<VERSION>-preview` tag）**：跳过 Developer ID 公证，产出 ad-hoc 签名的开源预览包与 `.sha256` 校验文件，并在 Release 说明中标注未公证边界。

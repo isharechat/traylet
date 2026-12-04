@@ -30,6 +30,19 @@ import TrayletCore
     static func write(to directory: URL) async throws {
         _ = NSApplication.shared
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        if ProcessInfo.processInfo.environment["TRAYLET_NATIVE_EVIDENCE_SMOKE"] == "1" {
+            let record = try await render(
+                WelcomeView(english: false, openPermissions: {}, complete: {}).background(Color(nsColor: .windowBackgroundColor)),
+                size: CGSize(width: 520, height: 360),
+                name: "smoke-welcome-light",
+                in: directory,
+                scheme: .light
+            )
+            let report = Report(images: [record], limitations: ["smoke-only 快速冒烟验证，不代表完整离屏视图覆盖或产品放行。"])
+            let encoder = JSONEncoder(); encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            try encoder.encode(report).write(to: directory.appendingPathComponent("evidence-report.json"), options: .atomic)
+            return
+        }
         let temporary = FileManager.default.temporaryDirectory.appendingPathComponent("traylet-v2-evidence-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
         let source = EvidenceClipboardSource()

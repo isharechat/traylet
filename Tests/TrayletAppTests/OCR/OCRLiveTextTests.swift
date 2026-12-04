@@ -140,24 +140,75 @@ import TrayletCore
         #expect(supportedContainer.imageView.registeredDraggedTypes.isEmpty)
         #expect(supportedContainer.overlayView?.registeredDraggedTypes.isEmpty == true)
 
-        let firstImage = NSImage(size: NSSize(width: 20, height: 20))
-        let secondImage = NSImage(size: NSSize(width: 40, height: 40))
+        let firstImage = NSImage(size: NSSize(width: 200, height: 100))
+        let secondImage = NSImage(size: NSSize(width: 400, height: 200))
         let imageID = UUID()
-        let view1 = LiveTextImageView(image: firstImage, imageID: imageID, analysis: nil, isSupported: true)
+        let scrollView = LiveTextScrollView(container: supportedContainer)
+        scrollView.frame = NSRect(x: 0, y: 0, width: 500, height: 400)
+        #expect(scrollView.allowsMagnification)
+        #expect(scrollView.registeredDraggedTypes.isEmpty)
+        #expect(scrollView.contentView.registeredDraggedTypes.isEmpty)
+        #expect(scrollView.documentView === supportedContainer)
+
+        let view1 = LiveTextImageView(
+            image: firstImage,
+            imageID: imageID,
+            analysis: nil,
+            naturalSize: NSSize(width: 200, height: 100),
+            magnification: 0.75,
+            isSupported: true
+        )
         let coordinator = view1.makeCoordinator()
-        view1.applyUpdates(to: supportedContainer, coordinator: coordinator, force: true)
+        view1.applyUpdates(to: supportedContainer, scrollView: scrollView, coordinator: coordinator, force: true)
         #expect(supportedContainer.imageView.image === firstImage)
+        #expect(supportedContainer.frame.size == NSSize(width: 200, height: 100))
+        #expect(abs(scrollView.magnification - 0.75) < 0.001)
 
         // Same imageID and analysis must not replace NSImageView.image during zoom or parent re-renders.
-        let view2 = LiveTextImageView(image: secondImage, imageID: imageID, analysis: nil, isSupported: true)
-        view2.applyUpdates(to: supportedContainer, coordinator: coordinator, force: false)
+        let view2 = LiveTextImageView(
+            image: secondImage,
+            imageID: imageID,
+            analysis: nil,
+            naturalSize: NSSize(width: 200, height: 100),
+            magnification: 1.5,
+            isSupported: true
+        )
+        view2.applyUpdates(to: supportedContainer, scrollView: scrollView, coordinator: coordinator, force: false)
         #expect(supportedContainer.imageView.image === firstImage)
+        #expect(abs(scrollView.magnification - 1.5) < 0.001)
 
-        // A new imageID updates the rendered image.
+        // Verify pointer hitTest reaches the container/overlay inside LiveTextScrollView.
+        let window = NSWindow(contentRect: scrollView.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = scrollView
+        scrollView.layoutSubtreeIfNeeded()
+        let hit = scrollView.hitTest(CGPoint(x: 250, y: 200))
+        #expect(hit?.isDescendant(of: supportedContainer) == true)
+
+        // A new imageID updates the rendered image and natural size.
         let nextID = UUID()
-        let view3 = LiveTextImageView(image: secondImage, imageID: nextID, analysis: nil, isSupported: true)
-        view3.applyUpdates(to: supportedContainer, coordinator: coordinator, force: false)
+        let view3 = LiveTextImageView(
+            image: secondImage,
+            imageID: nextID,
+            analysis: nil,
+            naturalSize: NSSize(width: 400, height: 200),
+            magnification: 1.0,
+            isSupported: true
+        )
+        view3.applyUpdates(to: supportedContainer, scrollView: scrollView, coordinator: coordinator, force: false)
         #expect(supportedContainer.imageView.image === secondImage)
+        #expect(supportedContainer.frame.size == NSSize(width: 400, height: 200))
+        #expect(abs(scrollView.magnification - 1.0) < 0.001)
+    }
+
+    @Test func initialPanelSizeRespectsPreferredAndCompactScreensAndSetImageResetsZoomToFit() throws {
+        #expect(OCRController.initialPanelSize(visibleFrame: CGRect(x: 0, y: 0, width: 1512, height: 940)) == NSSize(width: 1040, height: 660))
+        #expect(OCRController.initialPanelSize(visibleFrame: CGRect(x: 0, y: 0, width: 820, height: 540)) == NSSize(width: 772, height: 492))
+        #expect(OCRController.initialPanelSize(visibleFrame: CGRect(x: 0, y: 0, width: 700, height: 460)) == NSSize(width: 760, height: 480))
+
+        let controller = makeController(analyzer: RecordingLiveTextAnalyzer(isSupported: false, results: []))
+        controller.zoom = .scale(2.0)
+        controller.setImage(try makeSampleRasterImage())
+        #expect(controller.zoom == .fit)
     }
 
     private func makeController(analyzer: any LiveTextAnalyzing) -> OCRController {
