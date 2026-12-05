@@ -144,7 +144,7 @@ struct OCRWorkspaceView: View {
                         HStack(spacing: 8) {
                             Button(L("截图识别")) { controller.recapture() }
                                 .controlSize(.small)
-                            Button(L("选择图片")) { chooseImageFile() }
+                            Button(L("选择图片")) { controller.chooseImage() }
                                 .controlSize(.small)
                         }
                     }
@@ -217,7 +217,7 @@ struct OCRWorkspaceView: View {
                 controller.recapture()
             }
             WorkspaceIconButton(symbol: "photo.badge.plus", label: "导入图片", size: 26, iconSize: 12.5) {
-                chooseImageFile()
+                controller.chooseImage()
             }
         }
     }
@@ -419,16 +419,6 @@ struct OCRWorkspaceView: View {
         }
         .padding(.horizontal, 16)
         .frame(height: 48)
-    }
-
-    private func chooseImageFile() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.png, .jpeg, .tiff, .bmp, .gif, .heic]
-        panel.allowsMultipleSelection = false
-        panel.canChooseDirectories = false
-        if panel.runModal() == .OK, let url = panel.url {
-            controller.importImage(from: url)
-        }
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {

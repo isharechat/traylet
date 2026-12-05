@@ -195,6 +195,68 @@ struct TranslationControllerTests {
         #expect(controller.flow.phase == .failed("已取消。"))
         controller.close()
     }
+    @Test func installedSystemTranslationBypassesSwiftUITranslationTaskExceptWhenPreparingDownloads() {
+        let explicit = TranslationWork(id: UUID(), text: "Hello", source: "en", target: "zh-Hans", engine: .system)
+        let autoEnglish = TranslationWork(id: UUID(), text: "Hello world", source: "auto", target: "zh-Hans", engine: .system)
+        let numeric = TranslationWork(id: UUID(), text: "12345", source: "auto", target: "zh-Hans", engine: .system)
+
+        #expect(explicit.installedSourceIdentifier == "en")
+        #expect(autoEnglish.installedSourceIdentifier == "en")
+        #expect(numeric.installedSourceIdentifier == nil)
+        #expect(!TranslationSystemTaskHost.usesDirectInstalledSession(for: explicit, prepare: true))
+        #expect(!TranslationSystemTaskHost.usesDirectInstalledSession(for: numeric, prepare: false))
+        if #available(macOS 26.0, *) {
+            #expect(TranslationSystemTaskHost.usesDirectInstalledSession(for: explicit, prepare: false))
+            #expect(TranslationSystemTaskHost.usesDirectInstalledSession(for: autoEnglish, prepare: false))
+        } else {
+            #expect(!TranslationSystemTaskHost.usesDirectInstalledSession(for: explicit, prepare: false))
+        }
+    }
+    @Test func openOCRClosesPresentedTranslationPanelSynchronously() throws {
+        _ = NSApplication.shared
+        let controller = TranslationController(
+            writer: TranslationFakeWriter(),
+            availability: TranslationFakeAvailability(),
+            speech: TranslationFakeSpeech(),
+            presentWindow: { panel in
+                panel.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+                panel.orderBack(nil)
+            }
+        )
+        defer { controller.close() }
+
+        var openedImage: RasterImage?
+        var captureCount = 0
+        controller.onOpenOCR = { openedImage = $0 }
+        controller.onCaptureOCR = { captureCount += 1 }
+
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 8,
+            pixelsHigh: 8,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ))
+        let png = try #require(rep.representation(using: .png, properties: [:]))
+        let image = try RasterImage(pngData: png)
+
+        controller.present(text: "Hello", sourceImage: image, autoSubmit: false)
+        #expect(controller.isPresented)
+        controller.openOCR()
+        #expect(!controller.isPresented)
+        #expect(openedImage == image)
+
+        controller.present(text: "Text only", autoSubmit: false)
+        #expect(controller.isPresented)
+        controller.openOCR()
+        #expect(!controller.isPresented)
+        #expect(captureCount == 1)
+    }
 }
 private struct EngineSwitchOfflineAI: TranslationAIClient {
     func perform(_ request: TranslationAIRequest) async throws -> TranslationAIResult { throw URLError(.notConnectedToInternet) }

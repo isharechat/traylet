@@ -109,6 +109,7 @@ import TrayletCore
         else if let sourceImage { lastSourceImage = sourceImage }
         else if !text.isEmpty { lastSourceImage = nil }
         if image == nil, !text.isEmpty { flow.input = text; flow.clearOutput() }
+        let createdNewPanel = panel == nil
         if panel == nil {
             let created = FloatingWindow.makePanel(
                 title: windowTitle,
@@ -121,6 +122,7 @@ import TrayletCore
             panel = created.panel; backing = created.backing; dismissal = created.dismissal
         }
         updateMinimumSize()
+        if createdNewPanel { panel?.center() }
         if let panel { presentWindow(panel) }
         if let image { beginImageInput(image, decoded: decoded) }
         else if autoSubmit, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { startSubmission() }
@@ -128,7 +130,9 @@ import TrayletCore
     func openOCR() {
         if let lastSourceImage {
             onOpenOCR?(lastSourceImage)
+            close()
         } else {
+            close()
             onCaptureOCR?()
         }
     }

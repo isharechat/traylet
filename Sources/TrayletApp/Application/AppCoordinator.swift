@@ -46,7 +46,8 @@ import TrayletCore
     init(
         directory: URL = AppCoordinator.dataRoot,
         regularWindows: RegularWindowSession = RegularWindowSession(),
-        presentRegularWindow: @escaping @MainActor (NSWindow) -> Void = RegularWindowSession.showStandardWindow
+        presentRegularWindow: @escaping @MainActor (NSWindow) -> Void = RegularWindowSession.showStandardWindow,
+        capture: CaptureSession = CaptureSession()
     ) {
         self.regularWindows = regularWindows
         self.presentRegularWindow = presentRegularWindow
@@ -74,7 +75,7 @@ import TrayletCore
         )
         let ocr = OCRController(configuration: ocrConfiguration)
         self.ocr = ocr
-        let editor = CaptureEditorController(), capture = CaptureSession(), scrollCapture = ScrollCaptureCoordinator()
+        let editor = CaptureEditorController(), scrollCapture = ScrollCaptureCoordinator()
         self.editor = editor; self.capture = capture; self.scrollCapture = scrollCapture
         clipboardEditing = ClipboardEditorBridge(clipboard: clipboard, editor: editor, canPresent: {
             editor.discardHiddenSession(); return !capture.isBusy && !scrollCapture.isBusy
@@ -116,20 +117,26 @@ import TrayletCore
             self?.previousApp = nil; self?.previousWindow = nil; self?.translation.present(image: image)
         }
         editor.onOCR = { [weak self] image, keepEditorOpen in
+            guard let self else { return }
             if !keepEditorOpen {
-                self?.clipboardEditing.abandon()
-                self?.previousApp = nil; self?.previousWindow = nil
+                self.clipboardEditing.abandon()
+                self.previousApp = nil; self.previousWindow = nil
             }
-            self?.ocr.present(image: image, autoRecognize: true, elevatedAboveEditor: keepEditorOpen)
+            let elevate = keepEditorOpen && (self.editor.windowLevel.map { $0 >= .modalPanel } ?? false)
+            self.ocr.present(image: image, autoRecognize: true, elevatedAboveEditor: elevate)
         }
         ocr.onTranslate = { [weak self] text, image in
-            self?.translation.present(text: text, sourceImage: image, autoSubmit: true)
+            guard let self else { return }
+            self.dismissElevatedEditorIfNeeded()
+            self.translation.present(text: text, sourceImage: image, autoSubmit: true)
         }
         ocr.onRecapture = { [weak self] in
-            self?.invoke(.ocr)
+            self?.recaptureForOCR()
         }
         ocr.onOpenSettings = { [weak self] in
-            self?.settings.present(section: .ocr)
+            guard let self else { return }
+            self.dismissElevatedEditorIfNeeded()
+            self.settings.present(section: .ocr)
         }
         translation.onOpenOCR = { [weak self] image in
             self?.ocr.present(image: image, autoRecognize: image != nil)
@@ -247,6 +254,25 @@ import TrayletCore
         case .scrollingCapture: startScrollingCapture()
         case .regionCapture, .screenCapture, .captureTranslation, .ocr: startCapture(action)
         }
+    }
+    private func dismissElevatedEditorIfNeeded() {
+        guard let level = editor.windowLevel, level >= .modalPanel else { return }
+        clipboardEditing.abandon()
+        previousApp = nil; previousWindow = nil
+        editor.cancel(restoreFocus: false)
+    }
+    private func recaptureForOCR() {
+        guard !terminating, shortcuts.recordingAction == nil, shortcuts.conflict == nil else { return }
+        guard AuthorizationGate.allowsFeatures(welcomeCompleted: preferences.value.hasCompletedWelcome) else { showWelcome(); return }
+        editor.discardHiddenSession()
+        guard !capture.isBusy, !scrollCapture.isBusy else { NSSound.beep(); return }
+        if editor.isOpen {
+            clipboardEditing.abandon()
+            previousApp = nil; previousWindow = nil
+            editor.cancel(restoreFocus: false)
+        }
+        ocr.close()
+        invoke(.ocr)
     }
     private func activeScreenForCapture() -> NSScreen? {
         guard let screen = NSScreen.screens.first(where: { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }) ?? NSScreen.main else {

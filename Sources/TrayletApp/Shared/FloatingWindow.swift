@@ -5,6 +5,8 @@ import SwiftUI
 /// Sheets and modal panels (alerts, open/save panels) started from the window keep it visible.
 @MainActor enum FloatingWindow {
     static func presentPanel(_ panel: NSPanel) {
+        panel.contentView?.layoutSubtreeIfNeeded()
+        panel.displayIfNeeded()
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

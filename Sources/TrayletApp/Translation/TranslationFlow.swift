@@ -16,6 +16,13 @@ struct TranslationWork: Equatable, Sendable, Identifiable {
         guard source == "auto" else { return source }
         return TranslationLanguageDetector.sample(text).flatMap(TranslationLanguageDetector.detectOrInfer)
     }
+
+    /// Resolves a concrete source language identifier when invoking an installed
+    /// system translation session without a SwiftUI `.translationTask` host.
+    var installedSourceIdentifier: String? {
+        if let resolvedSource { return resolvedSource }
+        return TranslationLanguageDetector.sample(text).flatMap(TranslationLanguageDetector.dominantIdentifier)
+    }
 }
 
 enum TranslationFlowPhase: Equatable { case idle, recognizing, translating, resourceRequired, failed(String) }
@@ -124,10 +131,21 @@ enum TranslationLanguageDetector {
                 return best.key.rawValue
             }
         }
+        func dominant(_ sample: String) -> String? {
+            lock.withLock {
+                recognizer.reset()
+                recognizer.processString(sample)
+                guard let language = recognizer.dominantLanguage, language != .undetermined else { return nil }
+                return language.rawValue
+            }
+        }
     }
     private static let sharedRecognizer = SharedRecognizer()
     static func detect(sample: String) -> String? {
         sharedRecognizer.detect(sample)
+    }
+    static func dominantIdentifier(sample: String) -> String? {
+        sharedRecognizer.dominant(sample)
     }
     /// Uses NaturalLanguage first, then a conservative script fallback for
     /// short strings such as "Hello" where confidence alone is too low.

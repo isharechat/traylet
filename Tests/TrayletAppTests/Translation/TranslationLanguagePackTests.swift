@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Translation
 @testable import TrayletApp
 
 @Suite("Translation language packs") @MainActor
@@ -115,6 +116,9 @@ struct TranslationLanguagePackTests {
         #expect(TranslationSystemSessionFailure.classify(CancellationError()) == .cancelled)
         #expect(TranslationSystemSessionFailure.classify(CocoaError(.userCancelled)) == .cancelled)
         #expect(TranslationSystemSessionFailure.classify(NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError)) == .cancelled)
+        if #available(macOS 26.0, *) {
+            #expect(TranslationSystemSessionFailure.classify(TranslationError.alreadyCancelled) == .cancelled)
+        }
     }
 
     @Test func languagePackStatusPresentationMapsStatesOntoButtonAndNotice() {

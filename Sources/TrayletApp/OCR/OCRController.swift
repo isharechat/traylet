@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Combine
 import ImageIO
+import UniformTypeIdentifiers
 import VisionKit
 import TrayletCore
 
@@ -71,6 +72,8 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
 
     var windowTitle: String { L("OCR 识别") }
     var isPresented: Bool { panel?.isVisible == true }
+    var windowLevel: NSWindow.Level? { panel?.level }
+    private(set) var isChoosingImage = false
     var recognitionTaskHandle: Task<Void, Never>? { recognitionTask }
     var liveTextTaskHandle: Task<Void, Never>? { liveTextTask }
 
@@ -88,6 +91,7 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
     private let writer: any TextOutputWriting
     private let speech: any TranslationSpeaking
     private let presentWindow: (NSPanel) -> Void
+    private let chooseImageFile: @MainActor (NSPanel?, @escaping @MainActor (URL?) -> Void) -> Void
     private var panel: NSPanel?
     private var backing: GlassWindowBacking?
     private var dismissal: NSObjectProtocol?
@@ -104,7 +108,8 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
         writer: any TextOutputWriting = SystemClipboardWriter(),
         speech: any TranslationSpeaking = TranslationLocalSpeech(),
         liveTextAnalyzer: any LiveTextAnalyzing = VisionKitLiveTextAnalyzer(),
-        presentWindow: @escaping (NSPanel) -> Void = { FloatingWindow.presentPanel($0) }
+        presentWindow: @escaping (NSPanel) -> Void = { FloatingWindow.presentPanel($0) },
+        chooseImageFile: @escaping @MainActor (NSPanel?, @escaping @MainActor (URL?) -> Void) -> Void = OCRController.presentImageOpenPanel
     ) {
         self.configuration = configuration
         self.selectedEngine = configuration.defaultEngine
@@ -115,6 +120,7 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
         self.writer = writer
         self.speech = speech
         self.presentWindow = presentWindow
+        self.chooseImageFile = chooseImageFile
         super.init()
 
         self.speech.onFinish = { [weak self] in self?.speaking = false }
@@ -303,7 +309,14 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
     func sendToTranslation() {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty else { return }
-        onTranslate?(text, image)
+        let currentText = text
+        let currentImage = image
+        if let panel, panel.level != .normal {
+            panel.level = .normal
+            panel.collectionBehavior = []
+        }
+        onTranslate?(currentText, currentImage)
+        close()
     }
 
     func recapture() {
@@ -312,6 +325,42 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
 
     func openSettings() {
         onOpenSettings?()
+    }
+
+    func chooseImage() {
+        guard !isChoosingImage, panel?.attachedSheet == nil else { return }
+        isChoosingImage = true
+        chooseImageFile(panel) { [weak self] url in
+            guard let self else { return }
+            self.isChoosingImage = false
+            if let panel = self.panel, panel.isVisible {
+                self.presentWindow(panel)
+            }
+            if let url {
+                self.importImage(from: url)
+            }
+        }
+    }
+
+    private static func presentImageOpenPanel(for hostPanel: NSPanel?, completion: @escaping @MainActor (URL?) -> Void) {
+        let openPanel = NSOpenPanel()
+        openPanel.allowedContentTypes = [.png, .jpeg, .tiff, .bmp, .gif, .heic]
+        openPanel.allowsMultipleSelection = false
+        openPanel.canChooseDirectories = false
+        if let hostPanel, hostPanel.isVisible {
+            openPanel.beginSheetModal(for: hostPanel) { result in
+                completion(result == .OK ? openPanel.url : nil)
+            }
+        } else {
+            if let hostPanel {
+                openPanel.level = NSWindow.Level(rawValue: max(openPanel.level.rawValue, hostPanel.level.rawValue + 1))
+                openPanel.collectionBehavior = hostPanel.collectionBehavior
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            openPanel.begin { result in
+                completion(result == .OK ? openPanel.url : nil)
+            }
+        }
     }
 
     static func readBoundedImageFile(from url: URL, maxBytes: Int = 128 * 1_024 * 1_024) -> Data? {
@@ -380,8 +429,16 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
     }
 
     func close() {
+        isChoosingImage = false
+        if let panel {
+            if let sheet = panel.attachedSheet {
+                panel.endSheet(sheet)
+            }
+            panel.orderOut(nil)
+            panel.level = .normal
+            panel.collectionBehavior = []
+        }
         cancel()
-        panel?.orderOut(nil)
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -428,6 +485,7 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
             minSize: Design.Layout.ocrMinWindowSize,
             delegate: self,
             rootView: OCRWorkspaceView(controller: self),
+            canHide: { [weak self] in self?.isChoosingImage != true },
             onHide: { [weak self] in self?.close() }
         )
         panel = created.panel

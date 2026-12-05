@@ -42,6 +42,8 @@ enum TranslationSystemSessionFailure: Equatable, Sendable {
             switch error {
             case TranslationError.notInstalled:
                 return .notInstalled
+            case TranslationError.alreadyCancelled:
+                return .cancelled
             default:
                 break
             }
@@ -238,28 +240,109 @@ struct TranslationVisionOCR: TranslationRecognizing {
     }
 }
 
-/// The framework session exists only inside this view's current translationTask action.
-/// Every submission has a fresh view identity. There is no stored session or reusable closure.
+/// Executes on-device system translation for a single `TranslationWork`.
+/// When required language packs are already installed on macOS 26+, this runs
+/// `TranslationSession(installedSource:target:)` directly without mounting SwiftUI's
+/// `.translationTask` modifier (which spawns a transient system auxiliary window on macOS).
 struct TranslationSystemTaskHost: View {
     let work: TranslationWork
     let prepare: Bool
     let completed: @MainActor (TranslationWork, String) -> Void
     let failed: @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void
-    @State private var configuration: TranslationSession.Configuration
 
-    init(work: TranslationWork, prepare: Bool, completed: @escaping @MainActor (TranslationWork, String) -> Void, failed: @escaping @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void) {
-        self.work = work
-        self.prepare = prepare
-        self.completed = completed
-        self.failed = failed
-        _configuration = State(initialValue: .init(source: work.resolvedSource.map(Locale.Language.init(identifier:)), target: Locale.Language(identifier: work.target)))
+    static func usesDirectInstalledSession(for work: TranslationWork, prepare: Bool) -> Bool {
+        if #available(macOS 26.0, *) {
+            return !prepare && work.installedSourceIdentifier != nil
+        }
+        return false
     }
 
-    var body: some View {
-        Color.clear
-            .allowsHitTesting(false)
-            .translationTask(configuration, action: Self.action(work: work, prepare: prepare, completed: completed, failed: failed))
+    @ViewBuilder var body: some View {
+        if #available(macOS 26.0, *), !prepare, let sourceIdentifier = work.installedSourceIdentifier {
+            Color.clear
+                .allowsHitTesting(false)
+                .task {
+                    await Self.runInstalled(
+                        work: work,
+                        source: Locale.Language(identifier: sourceIdentifier),
+                        target: Locale.Language(identifier: work.target),
+                        completed: completed,
+                        failed: failed
+                    )
+                }
+        } else {
+            TranslationSystemPreparedTaskHost(
+                work: work,
+                prepare: prepare,
+                completed: completed,
+                failed: failed
+            )
+        }
     }
+
+    @available(macOS 26.0, *)
+    private final class InstalledSessionBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var session: TranslationSession?
+        private var cancelled = false
+
+        func attach(_ session: TranslationSession) -> Bool {
+            lock.withLock {
+                if cancelled { return false }
+                self.session = session
+                return true
+            }
+        }
+
+        func cancel() {
+            let session = lock.withLock { () -> TranslationSession? in
+                cancelled = true
+                let current = self.session
+                self.session = nil
+                return current
+            }
+            session?.cancel()
+        }
+
+        func clear() {
+            lock.withLock {
+                session = nil
+            }
+        }
+    }
+
+    @available(macOS 26.0, *)
+    private nonisolated static func runInstalled(
+        work: TranslationWork,
+        source: Locale.Language,
+        target: Locale.Language,
+        completed: @escaping @MainActor (TranslationWork, String) -> Void,
+        failed: @escaping @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void
+    ) async {
+        let box = InstalledSessionBox()
+        await withTaskCancellationHandler {
+            let session = TranslationSession(installedSource: source, target: target)
+            guard box.attach(session) else { return }
+            defer { box.clear() }
+            await runSession(
+                session,
+                prepare: false,
+                logger: systemTaskLogger,
+                failureLabel: "系统翻译失败",
+                body: { session in
+                    let response = try await session.translate(work.text)
+                    try Task.checkCancellation()
+                    await completed(work, response.targetText)
+                },
+                onFailure: { reason in
+                    failed(work, reason)
+                }
+            )
+        } onCancel: {
+            box.cancel()
+        }
+    }
+
     nonisolated static func runSession(
         _ session: TranslationSession,
         prepare: Bool,
@@ -286,16 +369,55 @@ struct TranslationSystemTaskHost: View {
             await onFailure(.classify(error))
         }
     }
+}
 
-    private nonisolated static func action(work: TranslationWork, prepare: Bool, completed: @escaping @MainActor (TranslationWork, String) -> Void, failed: @escaping @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void) -> (TranslationSession) async -> Void {
+private struct TranslationSystemPreparedTaskHost: View {
+    let work: TranslationWork
+    let prepare: Bool
+    let completed: @MainActor (TranslationWork, String) -> Void
+    let failed: @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void
+    @State private var configuration: TranslationSession.Configuration
+
+    init(
+        work: TranslationWork,
+        prepare: Bool,
+        completed: @escaping @MainActor (TranslationWork, String) -> Void,
+        failed: @escaping @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void
+    ) {
+        self.work = work
+        self.prepare = prepare
+        self.completed = completed
+        self.failed = failed
+        _configuration = State(initialValue: .init(source: work.resolvedSource.map(Locale.Language.init(identifier:)), target: Locale.Language(identifier: work.target)))
+    }
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .translationTask(configuration, action: Self.action(work: work, prepare: prepare, completed: completed, failed: failed))
+    }
+
+    private nonisolated static func action(
+        work: TranslationWork,
+        prepare: Bool,
+        completed: @escaping @MainActor (TranslationWork, String) -> Void,
+        failed: @escaping @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void
+    ) -> (TranslationSession) async -> Void {
         { session in
-            await runSession(session, prepare: prepare, logger: systemTaskLogger, failureLabel: "系统翻译失败", body: { session in
-                let response = try await session.translate(work.text)
-                try Task.checkCancellation()
-                await completed(work, response.targetText)
-            }, onFailure: { reason in
-                failed(work, reason)
-            })
+            await TranslationSystemTaskHost.runSession(
+                session,
+                prepare: prepare,
+                logger: systemTaskLogger,
+                failureLabel: "系统翻译失败",
+                body: { session in
+                    let response = try await session.translate(work.text)
+                    try Task.checkCancellation()
+                    await completed(work, response.targetText)
+                },
+                onFailure: { reason in
+                    failed(work, reason)
+                }
+            )
         }
     }
 }
