@@ -25,7 +25,7 @@ import SwiftUI
     private var textOrigin = CGPoint.zero
     private var textStyle = EditingStyle()
     private var compositeImage: NSImage?
-    private let backdrop: NSImage
+    private let backdropTiles: [(rect: CGRect, image: NSImage)]
     private var compositeVersion: UInt64?
     private var preview: EditingMark?
     private var pointer: CGPoint?
@@ -48,9 +48,38 @@ import SwiftUI
 
     init(session:EditingSession,selectingForTranslation:Bool,selectingForOCR:Bool = false,scrollableTallMode:Bool = false) {
         self.session = session; self.selectingForTranslation = selectingForTranslation; self.selectingForOCR = selectingForOCR; self.scrollableTallMode = scrollableTallMode
-        // Decode the screenshot once; drawing must never re-decode PNG data.
-        backdrop = session.sourceImage.map { NSImage(cgImage:$0,size:session.document.canvas) } ?? NSImage(size:session.document.canvas)
+        // Decode the screenshot once and slice tall captures into <=2048px GPU-friendly tiles.
+        var tiles: [(rect: CGRect, image: NSImage)] = []
+        if let cgImage = session.sourceImage {
+            let maxTilePx = 2048
+            if cgImage.height <= maxTilePx {
+                tiles.append((CGRect(origin: .zero, size: session.document.canvas), NSImage(cgImage: cgImage, size: session.document.canvas)))
+            } else {
+                let pixelW = cgImage.width
+                let pixelH = cgImage.height
+                let canvasW = session.document.canvas.width
+                let canvasH = session.document.canvas.height
+                var yPx = 0
+                while yPx < pixelH {
+                    let tilePxH = min(maxTilePx, pixelH - yPx)
+                    let cropRect = CGRect(x: 0, y: yPx, width: pixelW, height: tilePxH)
+                    let canvasY = canvasH * CGFloat(yPx) / CGFloat(pixelH)
+                    let nextCanvasY = canvasH * CGFloat(yPx + tilePxH) / CGFloat(pixelH)
+                    let targetRect = CGRect(x: 0, y: canvasY, width: canvasW, height: max(0.5, nextCanvasY - canvasY))
+                    if let tileCG = cgImage.cropping(to: cropRect) {
+                        tiles.append((targetRect, NSImage(cgImage: tileCG, size: targetRect.size)))
+                    }
+                    yPx += tilePxH
+                }
+            }
+        } else {
+            tiles.append((CGRect(origin: .zero, size: session.document.canvas), NSImage(size: session.document.canvas)))
+        }
+        self.backdropTiles = tiles
         super.init(frame:CGRect(origin:.zero,size:session.document.canvas))
+        session.onViewportChange = { [weak self] in
+            self?.handleViewportChange()
+        }
         toolbar = EditingBarHost(rootView:EditingToolbar(session:session,translationMode:selectingForTranslation,ocrMode:selectingForOCR,copy:{ [weak self] in self?.copyAndClose() },save:{ [weak self] in self?.onSave?() },translate:{ [weak self] in self?.onTranslate?() },ocr:{ [weak self] in self?.onOCR?() },float:{ [weak self] in self?.onFloat?() },cancel:{ [weak self] in self?.onCancel?() },drag:{ [weak self] total,ended in self?.dragToolbar(total,ended:ended) },reset:{ [weak self] in self?.resetToolbar() },finishText:{ [weak self] in self?.finishText() ?? false },fitView:{ [weak self] in self?.fitSelection() },resetView:{ [weak self] in self?.resetView() }))
         toolbar.sizingOptions = [.intrinsicContentSize]
         options = EditingBarHost(rootView:EditingOptions(session:session,colorPanel:colorPanel))
@@ -102,6 +131,18 @@ import SwiftUI
         guard scrollableTallMode else { return 0.25 }
         return max(0.001, min(0.04, 240 / max(1, session.document.canvas.height)))
     }
+    private func handleViewportChange() {
+        let current = session.viewport
+        guard current != drawn.viewport else { return }
+        let scaleChanged = abs(current.scale - drawn.viewport.scale) > 0.0001
+        drawn.viewport = current
+        needsDisplay = true
+        textForeground?.needsDisplay = true
+        if !scrollableTallMode || scaleChanged {
+            needsLayout = true
+        }
+    }
+
     private func fitSelection() {
         guard drag == nil, finishText(), let selection = session.document.selection else { return }
         // Reserve room for the fixed-size controls below the fitted selection.
@@ -190,6 +231,11 @@ import SwiftUI
         toolbar.frame = CGRect(origin:session.document.toolbarOrigin(size:size),size:size)
         if let customToolbarOrigin {
             toolbar.frame.origin = barOrigin(customToolbarOrigin,size:size)
+        } else if scrollableTallMode, toolbarDragStart == nil {
+            toolbar.frame.origin = barOrigin(
+                CGPoint(x:(bounds.width-size.width)/2,y:bounds.height-size.height-14),
+                size:size
+            )
         } else if session.viewport != EditingViewport(), toolbarDragStart == nil {
             let selected = session.document.selection.map(session.viewport.viewRect) ?? bounds
             toolbar.frame.origin = CGPoint(x:max(4,min(bounds.width-size.width-4,selected.maxX-size.width)),
@@ -227,7 +273,18 @@ import SwiftUI
         context?.translateBy(x:session.viewport.offset.x,y:session.viewport.offset.y)
         context?.scaleBy(x:session.viewport.scale,y:session.viewport.scale)
         let canvasBounds = CGRect(origin:.zero,size:session.document.canvas)
-        backdrop.draw(in:canvasBounds,from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:nil)
+        let dirtyView = dirtyRect.intersection(bounds)
+        let visibleCanvas: CGRect
+        if !dirtyView.isNull, session.viewport.scale > 0 {
+            let p1 = session.viewport.canvasPoint(CGPoint(x:dirtyView.minX,y:dirtyView.minY))
+            let p2 = session.viewport.canvasPoint(CGPoint(x:dirtyView.maxX,y:dirtyView.maxY))
+            visibleCanvas = CGRect(x:min(p1.x,p2.x)-2,y:min(p1.y,p2.y)-2,width:abs(p2.x-p1.x)+4,height:abs(p2.y-p1.y)+4)
+        } else {
+            visibleCanvas = canvasBounds
+        }
+        for tile in backdropTiles where tile.rect.intersects(visibleCanvas) {
+            tile.image.draw(in:tile.rect,from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:nil)
+        }
         let shade = NSBezierPath(rect:canvasBounds)
         if let r = session.document.selection { shade.appendRect(r); shade.windingRule = .evenOdd }
         NSColor.black.withAlphaComponent(0.5).setFill(); shade.fill()
@@ -268,6 +325,22 @@ import SwiftUI
         }
         if !session.message.isEmpty {
             (session.message as NSString).draw(at:CGPoint(x:16,y:16),withAttributes:attributes)
+        }
+        if scrollableTallMode {
+            let totalH = session.document.canvas.height * session.viewport.scale
+            if totalH > bounds.height + 2 {
+                let trackInset: CGFloat = 8
+                let trackH = max(24, bounds.height - trackInset * 2)
+                let thumbH = max(24, min(trackH, trackH * (bounds.height / totalH)))
+                let minOffsetY = bounds.height - totalH
+                let maxOffsetY: CGFloat = 16
+                let spanY = max(1, maxOffsetY - minOffsetY)
+                let fraction = max(0, min(1, (maxOffsetY - session.viewport.offset.y) / spanY))
+                let thumbY = trackInset + fraction * (trackH - thumbH)
+                let barRect = CGRect(x: bounds.maxX - 7, y: thumbY, width: 4, height: thumbH)
+                NSColor.labelColor.withAlphaComponent(0.32).setFill()
+                NSBezierPath(roundedRect: barRect, xRadius: 2, yRadius: 2).fill()
+            }
         }
     }
     /// Cache the blurred screenshot alone; highlight and foreground layers remain independently ordered during previews.
@@ -378,6 +451,9 @@ import SwiftUI
             }
             let extendedMove = (session.tool == nil || selectingForTranslation) && (displayed.width < 32 || displayed.height < 32) && interactionRect(displayed).contains(viewPoint)
             if r.contains(p) || extendedMove {
+                if session.tool == nil && !selectingForTranslation && !selectingForOCR && event.clickCount >= 2 && !overBars(viewPoint) {
+                    copyAndClose(); return
+                }
                 guard let tool = session.tool, !selectingForTranslation else { drag = .move(p,r); return }
                 let local = CGPoint(x:p.x-r.minX,y:p.y-r.minY)
                 if tool == .text {
@@ -412,7 +488,7 @@ import SwiftUI
         switch drag {
         case .pan(let last):
             session.viewport.pan(by:CGSize(width:viewPoint.x-last.x,height:viewPoint.y-last.y),in:bounds,canvas:session.document.canvas)
-            drag = .pan(viewPoint); needsDisplay = true; needsLayout = true
+            drag = .pan(viewPoint)
         case .selection(let start): session.document.selectLive(from:start,to:p)
         case .move(let start, let original):
             if let current = session.document.selection {
@@ -487,14 +563,12 @@ import SwiftUI
             guard abs(dx) > 0.01 || abs(dy) > 0.01 else { return }
             session.viewport.pan(by:CGSize(width:dx,height:dy), in:bounds, canvas:session.document.canvas)
         }
-        needsDisplay = true; needsLayout = true
     }
     override func magnify(with event:NSEvent) {
         guard drag == nil, editor == nil else { super.magnify(with:event); return }
         let viewPoint = convert(event.locationInWindow,from:nil)
         let factor = max(0.5, min(2.0, 1 + event.magnification))
         session.viewport.zoom(by:factor, around:viewPoint, in:bounds, canvas:session.document.canvas, minimumScale:tallMinimumScale)
-        needsDisplay = true; needsLayout = true
     }
     override func mouseMoved(with event:NSEvent) {
         let old = pointer, new = convert(event.locationInWindow,from:nil); pointer = new
@@ -548,8 +622,13 @@ import SwiftUI
     override func keyDown(with event:NSEvent) {
         // Text views (including a field editor in tool options) retain their own shortcuts and IME.
         guard editor == nil, !(window?.firstResponder is NSTextView) else { return }
-        if event.keyCode == 36, drag == nil, session.tool == .text, let mark = session.document.selectedMark, mark.tool == .text {
-            beginText(at:mark.points[0],existing:mark); return
+        if (event.keyCode == 36 || event.keyCode == 76), drag == nil {
+            if session.tool == .text, let mark = session.document.selectedMark, mark.tool == .text {
+                beginText(at:mark.points[0],existing:mark); return
+            }
+            if selectingForTranslation { onTranslate?(); return }
+            if selectingForOCR { onOCR?(); return }
+            if session.document.selection != nil { copyAndClose(); return }
         }
         if event.keyCode == 53 {
             if case .object = drag {
@@ -565,6 +644,25 @@ import SwiftUI
         if event.keyCode == 49, event.modifierFlags.intersection([.command,.control,.option]).isEmpty {
             if drag == nil { holdingSpace = true; NSCursor.openHand.set() }
             return
+        }
+        if scrollableTallMode, drag == nil, session.document.selectedMark == nil,
+           !event.modifierFlags.contains(.command), event.modifierFlags.intersection([.control, .option]).isEmpty {
+            switch event.keyCode {
+            case 126: // Up
+                scrollTallViewport(byY: event.modifierFlags.contains(.shift) ? 240 : 72); return
+            case 125: // Down
+                scrollTallViewport(byY: -(event.modifierFlags.contains(.shift) ? 240 : 72)); return
+            case 116: // PageUp
+                scrollTallViewport(byY: max(120, bounds.height * 0.85)); return
+            case 121: // PageDown
+                scrollTallViewport(byY: -max(120, bounds.height * 0.85)); return
+            case 115: // Home
+                resetView(); return
+            case 119: // End
+                scrollTallViewportToBottom(); return
+            default:
+                break
+            }
         }
         if editor == nil, drag == nil, session.document.selection != nil,
            event.modifierFlags.intersection([.control, .option]).isEmpty {
@@ -599,8 +697,19 @@ import SwiftUI
             default: break
             }
         }
-        if selectingForTranslation && event.keyCode == 36 { onTranslate?(); return }
         super.keyDown(with:event)
+    }
+    private func scrollTallViewport(byY dy: CGFloat) {
+        session.viewport.pan(by: CGSize(width: 0, height: dy), in: bounds, canvas: session.document.canvas)
+    }
+    private func scrollTallViewportToBottom() {
+        let totalH = session.document.canvas.height * session.viewport.scale
+        if totalH <= bounds.height - 90 {
+            resetView()
+            return
+        }
+        let targetY = (bounds.height - 74) - totalH
+        scrollTallViewport(byY: targetY - session.viewport.offset.y)
     }
     override func keyUp(with event:NSEvent) {
         if event.keyCode == 49 {

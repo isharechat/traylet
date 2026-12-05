@@ -81,6 +81,7 @@ struct ScrollCaptureState: Sendable {
         deadline?.cancel()
         finishing?.cancel()
         if let worker { Task { await worker.discard() } }
+        Task { [driver] in await driver.stop() }
     }
 
     @discardableResult func start(_ request: ScrollCaptureRequest, completion: @escaping (ScrollCaptureOutcome) -> Void) throws -> Bool {
@@ -219,7 +220,9 @@ struct ScrollCaptureState: Sendable {
         work = nil
         deadline = nil
         let discardResult = reason == .cancelled || reason == .targetChanged
+        let driver = self.driver
         finishing = Task { [weak self] in
+            await driver.stop()
             do {
                 if discardResult {
                     await worker.discard()
@@ -281,6 +284,7 @@ private struct ScrollWorkerAppendOutput: @unchecked Sendable {
 private actor ScrollCaptureWorker {
     private var stitcher: ScrollStitcher?
     private var firstFrameForDirectionProbe: ScrollPixelBuffer?
+    private var lastThumbnailUptime: UInt64 = 0
 
     init(configuration: ScrollStitchConfiguration) throws {
         stitcher = try ScrollStitcher(configuration: configuration)
@@ -323,7 +327,11 @@ private actor ScrollCaptureWorker {
         let progress = currentStitcher.progress
         var thumb: CGImage?
         if case .accepted = result {
-            thumb = currentStitcher.makePreviewThumbnail(maxWidth: 240, maxHeight: 600)
+            let now = DispatchTime.now().uptimeNanoseconds
+            if progress.acceptedFrames == 1 || lastThumbnailUptime == 0 || (now > lastThumbnailUptime && now - lastThumbnailUptime >= 100_000_000) {
+                thumb = currentStitcher.makePreviewThumbnail(maxWidth: 160, maxHeight: 204)
+                lastThumbnailUptime = now
+            }
         }
         return ScrollWorkerAppendOutput(result: result, progress: progress, thumbnail: thumb, mismatchWarning: mismatchWarning)
     }

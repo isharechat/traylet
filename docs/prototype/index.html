@@ -1785,7 +1785,7 @@ document.getElementById('btn-demo-dialog').onclick=openSaveDialog;
       layout();return;
     }
     if(edMode==='scroll-prep'){
-      edHint.textContent='滚动截图准备态：选定内容区域后停靠 40pt 玻璃胶囊（支持自动 ↓ / 自动 ↑ / 手动滚动切换）';
+      edHint.textContent='滚动截图准备态：支持悬停窗口单击选中或拖动框选；停靠 40pt 一键启动条（↓ 自动 / ↑ 自动 / 手动），选完也可直接拨动滚轮零点击开始';
       edScroll.innerHTML=`
         <div class="scroll-shot">
           <div class="scroll-win">
@@ -1794,22 +1794,18 @@ document.getElementById('btn-demo-dialog').onclick=openSaveDialog;
           </div>
           <div class="scroll-live-box" style="box-shadow:0 0 0 9999px rgba(0,0,0,.42)"><span class="dim" style="top:-24px;left:0">1080 × 696</span></div>
           <div class="scroll-prep-bar ed-glass">
-            <div class="gl-seg" style="height:28px;padding:2px">
-              <button class="${scrollDir==='down'?'on':''}" data-sd="down" style="height:24px;padding:0 9px;font-size:11.5px">自动 ↓</button>
-              <button class="${scrollDir==='up'?'on':''}" data-sd="up" style="height:24px;padding:0 9px;font-size:11.5px">自动 ↑</button>
-              <button class="${scrollDir==='manual'?'on':''}" data-sd="manual" style="height:24px;padding:0 9px;font-size:11.5px">手动</button>
-            </div>
-            <button class="cta-pill" id="sc-start" style="height:28px;padding:0 12px">开始 ↩</button>
+            <button class="${scrollDir==='down'?'cta-pill':'m27-btn'}" data-sd="down" style="height:28px;padding:0 11px;font-size:11.5px">${scrollDir==='down'?'▶ ':''}↓ 自动</button>
+            <button class="${scrollDir==='up'?'cta-pill':'m27-btn'}" data-sd="up" style="height:28px;padding:0 11px;font-size:11.5px">${scrollDir==='up'?'▶ ':''}↑ 自动</button>
+            <button class="${scrollDir==='manual'?'cta-pill':'m27-btn'}" data-sd="manual" style="height:28px;padding:0 11px;font-size:11.5px">${scrollDir==='manual'?'▶ ':''}手动</button>
             <button class="nb ico close" id="sc-cancel" title="取消 Esc">${svg('close',13)}</button>
           </div>
         </div>`;
-      edScroll.querySelectorAll('[data-sd]').forEach(b=>b.onclick=()=>{scrollDir=b.dataset.sd;renderScrollDemo()});
-      $('sc-start').onclick=()=>window._setEditorDemoMode('scroll-live');
+      edScroll.querySelectorAll('[data-sd]').forEach(b=>b.onclick=()=>{scrollDir=b.dataset.sd;window._setEditorDemoMode('scroll-live')});
       $('sc-cancel').onclick=()=>window._setEditorDemoMode('region');
     }else if(edMode==='scroll-live'){
       edHint.textContent=scrollDir==='manual'
-        ?'手动滚动中：开始与结束完全由用户手工控制（停顿不自动退出），图片大小不做限制；点击「完成」或按 ↩ 进入长图编辑'
-        :'自动滚动中：选区透明穿透，遇懒加载页面将自动延长停顿检测时长；图片大小不做限制，右侧 HUD 实时展示拼接进度';
+        ?'手动滚动中：开始与结束完全由用户手工控制，支持「复制 ⌘C」直接写剪贴板或「编辑 ↩ / Space」打开长图编辑器'
+        :'自动滚动中：持久 SCStream 低占用采集，遇懒加载自动延停；右下 HUD 支持「复制 ⌘C」直出或「编辑 ↩」进入标注';
       scrollHeight=2480;
       edScroll.innerHTML=`
         <div class="scroll-shot">
@@ -1822,7 +1818,8 @@ document.getElementById('btn-demo-dialog').onclick=openSaveDialog;
             <div class="scroll-hud-thumb" id="sc-thumbs"><i></i><i></i><i></i><i></i></div>
             <div class="scroll-hud-meta"><span>1080 × <b id="sc-h">2480</b></span><span class="pill acc">${scrollDir==='manual'?'手动 · 手控结束':'自动 · 懒加载延停'}</span></div>
             <div class="scroll-hud-actions">
-              <button class="cta-pill" id="sc-done" style="flex:1">完成 ↩</button>
+              <button class="cta-pill" id="sc-copy" style="flex:1">${svg('copy',12)} 复制</button>
+              <button class="m27-btn" id="sc-done" style="flex:1">编辑</button>
               <button class="nb ico close" id="sc-abort" title="取消 Esc">${svg('close',13)}</button>
             </div>
           </div>
@@ -1835,10 +1832,11 @@ document.getElementById('btn-demo-dialog').onclick=openSaveDialog;
         if(h)h.textContent=scrollHeight;
         if(thumbs&&thumbs.children.length<11)thumbs.insertAdjacentHTML('beforeend','<i></i>');
       },520);
+      $('sc-copy').onclick=()=>{toast('已直接复制长图到剪贴板 ⌘C');window._setEditorDemoMode('region')};
       $('sc-done').onclick=()=>window._setEditorDemoMode('scroll-tall');
       $('sc-abort').onclick=()=>window._setEditorDemoMode('region');
     }else if(edMode==='scroll-tall'){
-      edHint.textContent='长图编辑器：按 1:1 逻辑宽度置顶打开，支持触控板/滚轮纵向浏览、⌘2 总览全图与全套标注/OCR/翻译导出';
+      edHint.textContent='长图编辑器：分片纹理 1:1 逻辑宽度置顶打开，支持方向键/PageUp/PageDown/Home/End/滚轮流畅浏览，Return 或双击直接复制';
       edScroll.innerHTML=`
         <div class="ed-tall-view">
           <div class="m27-toolbar" style="height:44px">

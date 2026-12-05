@@ -296,9 +296,28 @@ import TrayletCore
             switch result {
             case .success(let payload):
                 let visibleFrame = NSScreen.screens.first(where: { $0.frame == payload.screenFrame })?.visibleFrame ?? payload.screenFrame
-                if !self.editor.presentScrolled(pixels: payload.pixels, backingScaleFactor: payload.backingScaleFactor, availableFrame: visibleFrame) {
+                switch payload.finishAction {
+                case .edit:
+                    if !self.editor.presentScrolled(pixels: payload.pixels, backingScaleFactor: payload.backingScaleFactor, availableFrame: visibleFrame) {
+                        self.restoreFocus()
+                        self.showProblem("无法打开滚动截图编辑器，请重试。")
+                    }
+                case .copy:
                     self.restoreFocus()
-                    self.showProblem("无法打开滚动截图编辑器，请重试。")
+                    let pixels = payload.pixels
+                    let backingScale = payload.backingScaleFactor
+                    Task { @MainActor [weak self] in
+                        let encoded = try? await Task.detached(priority: .userInitiated) {
+                            try EditingRenderer.encode(pixels)
+                        }.value
+                        guard let self, !self.terminating else { return }
+                        if let encoded, SystemClipboardWriter().copyImage(encoded) == .copied {
+                            return
+                        }
+                        if !self.editor.presentScrolled(pixels: pixels, backingScaleFactor: backingScale, availableFrame: visibleFrame) {
+                            self.showProblem("无法完成滚动截图，请检查权限并重试。")
+                        }
+                    }
                 }
             case .failure(let error):
                 self.handleCaptureFailure(error, fallback: "无法完成滚动截图，请检查权限并重试。")

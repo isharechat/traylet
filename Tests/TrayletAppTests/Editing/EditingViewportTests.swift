@@ -112,6 +112,84 @@ import TrayletCore
         #expect(exported.width == 600 && exported.height == 2400)
     }
 
+    @Test func tallModeKeyboardScrollingReturnCopyAndTiledRendering() throws {
+        _ = NSApplication.shared
+        let width = 600
+        let height = 4800
+        let ctx = try #require(CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // In non-flipped CGContext, y=0 is image bottom and y=height is image top.
+        ctx.setFillColor(NSColor(red: 0.1, green: 0.25, blue: 0.9, alpha: 1).cgColor)
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: 1600))
+        ctx.setFillColor(NSColor(red: 0.1, green: 0.8, blue: 0.2, alpha: 1).cgColor)
+        ctx.fill(CGRect(x: 0, y: 1600, width: width, height: 1600))
+        ctx.setFillColor(NSColor(red: 0.9, green: 0.15, blue: 0.15, alpha: 1).cgColor)
+        ctx.fill(CGRect(x: 0, y: 3200, width: width, height: 1600))
+        let cgImage = try #require(ctx.makeImage())
+
+        let writer = ViewportRecordingWriter()
+        var capturedPanel: NSPanel?, capturedCanvas: EditingCanvasView?
+        let controller = CaptureEditorController(writer: writer, presentPanel: { panel, view in
+            capturedPanel = panel
+            capturedCanvas = view as? EditingCanvasView
+            panel.makeFirstResponder(view)
+        })
+        defer { controller.cancel() }
+
+        let screen = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        #expect(controller.presentScrolled(pixels: cgImage, backingScaleFactor: 2, availableFrame: screen))
+        let panel = try #require(capturedPanel), canvas = try #require(capturedCanvas)
+        let selection = canvas.session.document.selection
+        let topOffsetY = canvas.session.viewport.offset.y
+        #expect(topOffsetY == 16)
+
+        func key(_ code: UInt16, flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: panel.windowNumber, context: nil, characters: "",
+                charactersIgnoringModifiers: "", isARepeat: false, keyCode: code
+            )!
+        }
+
+        // Down arrow scrolls viewport without altering selection.
+        canvas.keyDown(with: key(125))
+        let afterDownY = canvas.session.viewport.offset.y
+        #expect(afterDownY < topOffsetY)
+        #expect(canvas.session.document.selection == selection)
+
+        // PageDown scrolls further down.
+        canvas.keyDown(with: key(121))
+        let afterPageDownY = canvas.session.viewport.offset.y
+        #expect(afterPageDownY < afterDownY)
+
+        // End jumps to bottom tile and renders blue pixels without blanking out.
+        canvas.keyDown(with: key(119))
+        let bottomOffsetY = canvas.session.viewport.offset.y
+        #expect(bottomOffsetY < afterPageDownY)
+        canvas.needsLayout = true
+        canvas.layoutSubtreeIfNeeded()
+        let bitmap = try #require(canvas.bitmapImageRepForCachingDisplay(in: canvas.bounds))
+        canvas.cacheDisplay(in: canvas.bounds, to: bitmap)
+        let sampleX = Int(canvas.bounds.midX)
+        let sampleY = Int(canvas.bounds.height / 2)
+        let pixel = try #require(bitmap.colorAt(x: sampleX, y: sampleY)?.usingColorSpace(.deviceRGB))
+        #expect(pixel.blueComponent > 0.7 && pixel.redComponent < 0.3)
+
+        // Up arrow and Home return to top.
+        canvas.keyDown(with: key(126))
+        #expect(canvas.session.viewport.offset.y > bottomOffsetY)
+        canvas.keyDown(with: key(115))
+        #expect(canvas.session.viewport.offset.y == topOffsetY)
+
+        // Return copies full unclipped image and closes editor.
+        canvas.keyDown(with: key(36))
+        #expect(writer.calls == 1)
+        #expect(writer.lastImage?.width == width && writer.lastImage?.height == height)
+        #expect(!controller.isOpen)
+    }
+
     @Test func zoomedDrawingTinyRedactionBlurTextAndUndoMatchOriginalCoordinates() throws {
         let context = try #require(CGContext(data:nil,width:200,height:160,bitsPerComponent:8,bytesPerRow:0,
             space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -328,4 +406,14 @@ import TrayletCore
 
 @MainActor private final class ViewportWriter: ImageOutputWriting {
     func copyImage(_ image: RasterImage) -> CopyOutcome { .failed }
+}
+
+@MainActor private final class ViewportRecordingWriter: ImageOutputWriting {
+    var calls = 0
+    var lastImage: RasterImage?
+    func copyImage(_ image: RasterImage) -> CopyOutcome {
+        calls += 1
+        lastImage = image
+        return .copied
+    }
 }

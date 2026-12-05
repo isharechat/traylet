@@ -16,8 +16,8 @@ enum ScrollModeChoice: String, CaseIterable, Identifiable, Equatable {
 
     func title(english: Bool) -> String {
         switch self {
-        case .autoDown: english ? "Auto ↓" : "自动 ↓"
-        case .autoUp: english ? "Auto ↑" : "自动 ↑"
+        case .autoDown: english ? "↓ Auto" : "↓ 自动"
+        case .autoUp: english ? "↑ Auto" : "↑ 自动"
         case .manual: english ? "Manual" : "手动"
         }
     }
@@ -33,6 +33,59 @@ enum ScrollModeChoice: String, CaseIterable, Identifiable, Equatable {
     @Published var pixelHeight: Int = 0
     @Published var capturedFrames: Int = 0
     @Published var previewThumbnail: CGImage?
+}
+
+@MainActor enum ScrollWindowDetector {
+    static func windowRects(
+        on screenFrame: CGRect,
+        primaryScreenHeight: CGFloat,
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> [CGRect] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return []
+        }
+        return list.compactMap {
+            convertWindowEntry($0, screenFrame: screenFrame, primaryScreenHeight: primaryScreenHeight, ownPID: ownPID)
+        }
+    }
+
+    /// Converts a Quartz window dictionary entry to flipped local view coordinates on `screenFrame`,
+    /// filtering out own-process, non-standard-layer, invisible, and tiny (< 80x80 pt) windows.
+    static func convertWindowEntry(
+        _ entry: [String: Any],
+        screenFrame: CGRect,
+        primaryScreenHeight: CGFloat,
+        ownPID: pid_t
+    ) -> CGRect? {
+        if let pid = (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value, pid == ownPID {
+            return nil
+        }
+        let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+        guard layer == 0 else { return nil }
+        let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+        guard alpha > 0.05 else { return nil }
+        guard let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+              let quartzRect = CGRect(dictionaryRepresentation: boundsDict),
+              quartzRect.width > 0, quartzRect.height > 0 else {
+            return nil
+        }
+        let appKitRect = CGRect(
+            x: quartzRect.minX,
+            y: primaryScreenHeight - quartzRect.maxY,
+            width: quartzRect.width,
+            height: quartzRect.height
+        )
+        let clipped = appKitRect.intersection(screenFrame)
+        guard !clipped.isNull, clipped.width >= 80, clipped.height >= 80 else {
+            return nil
+        }
+        return CGRect(
+            x: clipped.minX - screenFrame.minX,
+            y: screenFrame.maxY - clipped.maxY,
+            width: clipped.width,
+            height: clipped.height
+        )
+    }
 }
 
 enum ScrollHUDLayout {
@@ -86,7 +139,7 @@ enum ScrollHUDLayout {
 
     let model = ScrollOverlayModel()
     var onStartCapture: ((CGRect, ScrollModeChoice) -> Void)?
-    var onFinishCapture: (() -> Void)?
+    var onFinishCapture: ((ScrollFinishAction) -> Void)?
     var onCancel: (() -> Void)?
     var onRequestAccessibility: (() -> Void)?
 
@@ -104,16 +157,31 @@ enum ScrollHUDLayout {
         model.capturedFrames = 0
         model.previewThumbnail = nil
 
+        let primaryHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? screen.frame.height
+        let candidateWindows = ScrollWindowDetector.windowRects(
+            on: screen.frame,
+            primaryScreenHeight: primaryHeight
+        )
+        let mouseLocation = NSEvent.mouseLocation
+        let initialPointer = CGPoint(
+            x: mouseLocation.x - screen.frame.minX,
+            y: screen.frame.maxY - mouseLocation.y
+        )
+
         let view = ScrollSelectionCanvasView(
             frame: CGRect(origin: .zero, size: screen.frame.size),
             scale: screen.backingScaleFactor,
-            model: model
+            model: model,
+            candidateWindows: candidateWindows,
+            initialPointer: initialPointer
         )
         view.onSelectionChanged = { [weak self] rect in
             self?.updateSelectionMetrics(rect)
         }
-        view.onStart = { [weak self] in
-            self?.handleStartRequest()
+        view.onStart = { [weak self] choice in
+            self?.handleStartRequest(choice: choice)
         }
         view.onCancel = { [weak self] in
             self?.onCancel?()
@@ -151,12 +219,12 @@ enum ScrollHUDLayout {
         canvas.setCapturing(true)
         panel.ignoresMouseEvents = true
 
-        let hudSize = CGSize(width: 184, height: 324)
+        let hudSize = CGSize(width: 196, height: 324)
         let hudRect = ScrollHUDLayout.hudFrame(forSelectionAppKit: selectionAppKit, in: screenFrame, hudSize: hudSize)
 
         let hudView = ScrollProgressHUDView(
             model: model,
-            onFinish: { [weak self] in self?.onFinishCapture?() },
+            onFinish: { [weak self] action in self?.onFinishCapture?(action) },
             onCancel: { [weak self] in self?.onCancel?() }
         )
         let hosting = NSHostingView(rootView: hudView)
@@ -224,18 +292,19 @@ enum ScrollHUDLayout {
         model.pixelHeight = Int((rect.height * screenScale).rounded())
     }
 
-    private func handleStartRequest() {
+    private func handleStartRequest(choice: ScrollModeChoice?) {
         guard let rect = canvas?.selectionRect, rect.width >= 64, rect.height >= 64 else {
             model.statusNote = L("请框选更大的滚动区域（至少 64×64 pt）。")
             return
         }
+        let selectedChoice = choice ?? model.choice
         let globalAppKit = CGRect(
             x: screenFrame.minX + rect.minX,
             y: screenFrame.maxY - rect.maxY,
             width: rect.width,
             height: rect.height
         )
-        onStartCapture?(globalAppKit, model.choice)
+        onStartCapture?(globalAppKit, selectedChoice)
     }
 }
 
@@ -253,14 +322,16 @@ private final class ScrollHUDPanel: NSPanel {
 
 @MainActor private final class ScrollSelectionCanvasView: NSView {
     private enum DragMode {
-        case selecting(CGPoint)
+        case selecting(start: CGPoint, previous: CGRect?, hovered: CGRect?, activated: Bool)
         case moving(CGPoint, CGRect)
         case resizing(EditingDocument.Handle, CGSize)
     }
 
     private let backingScale: CGFloat
     private let model: ScrollOverlayModel
+    private let candidateWindows: [CGRect]
     private(set) var selectionRect: CGRect?
+    private var hoveredWindowRect: CGRect?
     private var drag: DragMode?
     private var isCapturing = false
     private var track: NSTrackingArea?
@@ -269,21 +340,25 @@ private final class ScrollHUDPanel: NSPanel {
     private var hintHost: EditingBarHost<ScrollIntroHintView>!
 
     var onSelectionChanged: ((CGRect?) -> Void)?
-    var onStart: (() -> Void)?
+    var onStart: ((ScrollModeChoice?) -> Void)?
     var onCancel: (() -> Void)?
     var onRequestAccessibility: (() -> Void)?
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { !isCapturing }
 
-    init(frame: CGRect, scale: CGFloat, model: ScrollOverlayModel) {
+    init(frame: CGRect, scale: CGFloat, model: ScrollOverlayModel, candidateWindows: [CGRect] = [], initialPointer: CGPoint? = nil) {
         self.backingScale = scale
         self.model = model
+        self.candidateWindows = candidateWindows
+        if let initialPointer {
+            self.hoveredWindowRect = candidateWindows.first(where: { $0.contains(initialPointer) })
+        }
         super.init(frame: frame)
 
         prepBarHost = EditingBarHost(rootView: ScrollPrepToolbarView(
             model: model,
-            onStart: { [weak self] in self?.onStart?() },
+            onStartChoice: { [weak self] choice in self?.onStart?(choice) },
             onCancel: { [weak self] in self?.onCancel?() },
             onRequestAccessibility: { [weak self] in self?.onRequestAccessibility?() }
         ))
@@ -338,7 +413,7 @@ private final class ScrollHUDPanel: NSPanel {
             prepBarHost.isHidden = true
             return
         }
-        if case .selecting = drag {
+        if case .selecting(_, _, _, true) = drag {
             prepBarHost.isHidden = true
             return
         }
@@ -378,7 +453,7 @@ private final class ScrollHUDPanel: NSPanel {
         NSColor.black.withAlphaComponent(0.38).setFill()
         bounds.fill(using: .copy)
 
-        guard let r = selectionRect, r.width > 0, r.height > 0 else { return }
+        guard let r = selectionRect ?? hoveredWindowRect, r.width > 0, r.height > 0 else { return }
         NSColor.clear.setFill()
         r.fill(using: .copy)
 
@@ -387,15 +462,17 @@ private final class ScrollHUDPanel: NSPanel {
         border.lineWidth = 1.5
         border.stroke()
 
-        // Handles
-        if case .selecting = drag { } else {
-            for (_, p) in handles(for: r) {
-                let circle = NSBezierPath(ovalIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
-                NSColor.white.setFill()
-                circle.fill()
-                NSColor.controlAccentColor.setStroke()
-                circle.lineWidth = 1.5
-                circle.stroke()
+        // Handles (shown only once user has confirmed/created a selection)
+        if selectionRect != nil {
+            if case .selecting(_, _, _, true) = drag { } else {
+                for (_, p) in handles(for: r) {
+                    let circle = NSBezierPath(ovalIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
+                    NSColor.white.setFill()
+                    circle.fill()
+                    NSColor.controlAccentColor.setStroke()
+                    circle.lineWidth = 1.5
+                    circle.stroke()
+                }
             }
         }
 
@@ -432,23 +509,33 @@ private final class ScrollHUDPanel: NSPanel {
                 return
             }
             if r.contains(p) {
+                if event.clickCount >= 2 && r.width >= 64 && r.height >= 64 {
+                    onStart?(nil)
+                    return
+                }
                 drag = .moving(p, r)
                 return
             }
         }
-        // Start fresh selection.
-        selectionRect = CGRect(origin: p, size: .zero)
-        drag = .selecting(p)
+        drag = .selecting(
+            start: p,
+            previous: selectionRect,
+            hovered: selectionRect == nil ? hoveredWindowRect : nil,
+            activated: false
+        )
         model.statusNote = ""
-        needsDisplay = true
-        needsLayout = true
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard !isCapturing, let drag else { return }
         let p = clampPoint(convert(event.locationInWindow, from: nil))
         switch drag {
-        case .selecting(let start):
+        case .selecting(let start, let previous, let hovered, let activated):
+            if !activated && hypot(p.x - start.x, p.y - start.y) < 4 {
+                return
+            }
+            self.drag = .selecting(start: start, previous: previous, hovered: hovered, activated: true)
+            hoveredWindowRect = nil
             let raw = CGRect(
                 x: min(start.x, p.x),
                 y: min(start.y, p.y),
@@ -484,8 +571,16 @@ private final class ScrollHUDPanel: NSPanel {
     override func mouseUp(with event: NSEvent) {
         guard !isCapturing else { return }
         let p = clampPoint(convert(event.locationInWindow, from: nil))
-        if case .selecting = drag {
-            if let r = selectionRect, r.width < 16 || r.height < 16 {
+        if case .selecting(let start, let previous, let hovered, let activated) = drag {
+            let moved = hypot(p.x - start.x, p.y - start.y)
+            if !activated || moved < 6 {
+                if previous == nil, let win = hovered, win.width >= 64, win.height >= 64 {
+                    selectionRect = snapped(win)
+                    hoveredWindowRect = nil
+                } else {
+                    selectionRect = previous
+                }
+            } else if let r = selectionRect, r.width < 16 || r.height < 16 {
                 selectionRect = nil
             }
         }
@@ -498,7 +593,26 @@ private final class ScrollHUDPanel: NSPanel {
 
     override func mouseMoved(with event: NSEvent) {
         guard !isCapturing else { return }
-        updateCursor(at: convert(event.locationInWindow, from: nil))
+        let p = convert(event.locationInWindow, from: nil)
+        if selectionRect == nil && drag == nil {
+            let hit = candidateWindows.first(where: { $0.contains(p) })
+            if hit != hoveredWindowRect {
+                hoveredWindowRect = hit
+                needsDisplay = true
+            }
+        }
+        updateCursor(at: p)
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard !isCapturing, drag == nil, let r = selectionRect, r.width >= 64, r.height >= 64 else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let dy = abs(event.scrollingDeltaY)
+        let dx = abs(event.scrollingDeltaX)
+        guard dy >= 1.0, dy >= dx else { return }
+        onStart?(.manual)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -508,7 +622,14 @@ private final class ScrollHUDPanel: NSPanel {
             return
         }
         if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
-            onStart?()
+            if selectionRect == nil, let hovered = hoveredWindowRect, hovered.width >= 64, hovered.height >= 64 {
+                selectionRect = snapped(hovered)
+                hoveredWindowRect = nil
+                onSelectionChanged?(selectionRect)
+                needsDisplay = true
+                needsLayout = true
+            }
+            onStart?(nil)
             return
         }
         guard var r = selectionRect else { super.keyDown(with: event); return }
@@ -587,7 +708,7 @@ private final class ScrollHUDPanel: NSPanel {
 private struct ScrollIntroHintView: View {
     @ObservedObject private var localization = Localization.shared
     var body: some View {
-        Text(L("拖动框选滚动内容区域 · Esc 取消"))
+        Text(L("单击选中窗口，或拖动框选滚动区域 · Esc 取消"))
             .font(.callout.weight(.medium))
             .padding(.horizontal, 14)
             .frame(height: 32)
@@ -599,36 +720,55 @@ private struct ScrollIntroHintView: View {
 private struct ScrollPrepToolbarView: View {
     @ObservedObject var model: ScrollOverlayModel
     @ObservedObject private var localization = Localization.shared
-    let onStart: () -> Void
+    let onStartChoice: (ScrollModeChoice) -> Void
     let onCancel: () -> Void
     let onRequestAccessibility: () -> Void
 
     private var english: Bool { localization.english }
 
+    private func helpText(for option: ScrollModeChoice) -> String {
+        switch option {
+        case .autoDown:
+            return model.accessibilityGranted
+                ? L("点击立即向下自动滚动采集")
+                : L("自动滚动需要辅助功能权限，点击授权；或切换为手动滚动")
+        case .autoUp:
+            return model.accessibilityGranted
+                ? L("点击立即向上自动滚动采集")
+                : L("自动滚动需要辅助功能权限，点击授权；或切换为手动滚动")
+        case .manual:
+            return L("点击进入手动采集，也可直接拨动滚轮开始")
+        }
+    }
+
     var body: some View {
         HStack(spacing: 6) {
-            HStack(spacing: 2) {
+            HStack(spacing: 4) {
                 ForEach(ScrollModeChoice.allCases) { option in
-                    let selected = model.choice == option
+                    let isPreferred = (option == model.choice) && (option.captureMode == .manual || model.accessibilityGranted)
                     Button {
-                        model.choice = option
-                        model.statusNote = ""
+                        onStartChoice(option)
                     } label: {
-                        Text(option.title(english: english))
-                            .font(.callout.weight(selected ? .semibold : .regular))
-                            .foregroundStyle(selected ? Color.primary : Color.secondary)
-                            .lineLimit(1)
-                            .padding(.horizontal, 9)
-                            .frame(height: 26)
-                            .background(selected ? Color.primary.opacity(0.12) : Color.clear, in: Capsule())
+                        HStack(spacing: 4) {
+                            if isPreferred {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                            }
+                            Text(option.title(english: english))
+                                .font(.callout.weight(isPreferred ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(isPreferred ? Color.white : Color.primary)
+                        .padding(.horizontal, 11)
+                        .frame(height: 28)
+                        .background(isPreferred ? Color.accentColor : Color.primary.opacity(0.08), in: Capsule())
                     }
                     .buttonStyle(.plain)
+                    .help(helpText(for: option))
                 }
             }
-            .padding(2)
-            .background(Color.primary.opacity(0.06), in: Capsule())
 
-            if model.choice.captureMode == .auto && !model.accessibilityGranted {
+            if !model.accessibilityGranted {
                 Button(action: onRequestAccessibility) {
                     Image(systemName: "accessibility")
                         .font(.system(size: 13, weight: .semibold))
@@ -650,21 +790,6 @@ private struct ScrollPrepToolbarView: View {
 
             Divider().frame(height: 18)
 
-            Button(action: onStart) {
-                HStack(spacing: 4) {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(L("开始"))
-                        .font(.callout.weight(.semibold))
-                }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 12)
-                .frame(height: 28)
-                .background(Color.accentColor, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .help(L("开始滚动截图 (Return)"))
-
             ScrollCancelCircleButton(help: "取消 Esc", action: onCancel)
         }
         .padding(.horizontal, 8)
@@ -678,7 +803,7 @@ private struct ScrollPrepToolbarView: View {
 private struct ScrollProgressHUDView: View {
     @ObservedObject var model: ScrollOverlayModel
     @ObservedObject private var localization = Localization.shared
-    let onFinish: () -> Void
+    let onFinish: (ScrollFinishAction) -> Void
     let onCancel: () -> Void
 
     private var english: Bool { localization.english }
@@ -693,7 +818,7 @@ private struct ScrollProgressHUDView: View {
         switch model.choice {
         case .autoDown: return L("自动向下滚动…")
         case .autoUp: return L("自动向上滚动…")
-        case .manual: return L("手动滚动中 · 点击完成结束")
+        case .manual: return L("手动滚动中 · 完成后复制或编辑")
         }
     }
 
@@ -738,23 +863,40 @@ private struct ScrollProgressHUDView: View {
                     .lineLimit(1)
             }
 
-            HStack(spacing: 8) {
-                Button(action: onFinish) {
-                    Text(L("完成"))
-                        .font(.callout.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 28)
-                        .background(Color.accentColor, in: Capsule())
+            HStack(spacing: 6) {
+                Button { onFinish(.copy) } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(L("复制"))
+                            .font(.callout.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 28)
+                    .background(Color.accentColor, in: Capsule())
                 }
                 .buttonStyle(.plain)
-                .help(L("完成并编辑长图 (Return)"))
+                .help(L("完成并直接复制到剪贴板 (⌘C)"))
+
+                Button { onFinish(.edit) } label: {
+                    Text(L("编辑"))
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                        .foregroundStyle(.primary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 28)
+                        .background(Color.primary.opacity(0.09), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(L("完成并打开标注编辑器 (Return)"))
 
                 ScrollCancelCircleButton(help: "放弃并取消 (Esc)", fillOpacity: 0.07, action: onCancel)
             }
         }
         .padding(12)
-        .frame(width: 184, height: 324)
+        .frame(width: 196, height: 324)
         .environment(\.locale, Locale(identifier: english ? "en" : "zh-Hans"))
     }
 }

@@ -13,7 +13,19 @@ import TrayletCore
         return encodedImage!
     }
     @Published var document: EditingDocument
-    @Published var viewport = EditingViewport()
+    private var viewportStorage = EditingViewport()
+    var onViewportChange: (() -> Void)?
+    var viewport: EditingViewport {
+        get { viewportStorage }
+        set {
+            guard newValue != viewportStorage else { return }
+            let oldPct = Int((viewportStorage.scale * 100).rounded())
+            let newPct = Int((newValue.scale * 100).rounded())
+            if oldPct != newPct { objectWillChange.send() }
+            viewportStorage = newValue
+            onViewportChange?()
+        }
+    }
     @Published var tool: EditingTool? {
         didSet {
             if tool != oldValue { finishStyleEditing(); document.selectMark(nil); styleGeneration &+= 1 }

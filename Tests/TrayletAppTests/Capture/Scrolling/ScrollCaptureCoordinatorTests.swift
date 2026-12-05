@@ -1,5 +1,7 @@
 import AppKit
 import CoreGraphics
+import CoreVideo
+import Foundation
 import Testing
 import TrayletCore
 @testable import TrayletApp
@@ -68,5 +70,128 @@ import TrayletCore
         #expect(throws: ScrollStitchFailure.dimensionsChanged) {
             _ = try NativeScrollCaptureDriver.normalizeToRGBA8(image, width: 10, height: 6)
         }
+    }
+
+    @Test func convertBGRAReordersChannelsExactlyAndRejectsMismatchedDimensions() throws {
+        var optionalBuffer: CVPixelBuffer?
+        let status = CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            6,
+            4,
+            kCVPixelFormatType_32BGRA,
+            nil,
+            &optionalBuffer
+        )
+        #expect(status == kCVReturnSuccess)
+        let pixelBuffer = try #require(optionalBuffer)
+
+        #expect(CVPixelBufferLockBaseAddress(pixelBuffer, []) == kCVReturnSuccess)
+        let base = try #require(CVPixelBufferGetBaseAddress(pixelBuffer)).assumingMemoryBound(to: UInt8.self)
+        let rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer)
+        for y in 0..<4 {
+            for x in 0..<6 {
+                let offset = y * rowBytes + x * 4
+                base[offset] = UInt8(20 + x * 15)     // B
+                base[offset + 1] = UInt8(40 + y * 30) // G
+                base[offset + 2] = UInt8(180 - x * 10) // R
+                base[offset + 3] = 255                // A
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+
+        let converted = try NativeScrollCaptureDriver.convertBGRA(pixelBuffer, width: 6, height: 4)
+        #expect(converted.width == 6 && converted.height == 4 && converted.rgba.count == 6 * 4 * 4)
+        for y in 0..<4 {
+            for x in 0..<6 {
+                let idx = (y * 6 + x) * 4
+                #expect(converted.rgba[idx] == UInt8(180 - x * 10))     // R
+                #expect(converted.rgba[idx + 1] == UInt8(40 + y * 30)) // G
+                #expect(converted.rgba[idx + 2] == UInt8(20 + x * 15)) // B
+                #expect(converted.rgba[idx + 3] == 255)                // A
+            }
+        }
+        #expect(throws: ScrollStitchFailure.dimensionsChanged) {
+            _ = try NativeScrollCaptureDriver.convertBGRA(pixelBuffer, width: 8, height: 4)
+        }
+    }
+
+    @Test func windowDetectorConvertsCoordinatesAndFiltersOwnInvalidAndTinyWindows() throws {
+        let primaryScreen = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let upperScreen = CGRect(x: 0, y: 900, width: 1920, height: 1080)
+        let ownPID: pid_t = 100
+
+        func entry(pid: pid_t = 200, layer: Int = 0, alpha: Double = 1.0, bounds: CGRect) -> [String: Any] {
+            [
+                kCGWindowOwnerPID as String: NSNumber(value: pid),
+                kCGWindowLayer as String: NSNumber(value: layer),
+                kCGWindowAlpha as String: NSNumber(value: alpha),
+                kCGWindowBounds as String: bounds.dictionaryRepresentation
+            ]
+        }
+
+        let primaryHit = try #require(ScrollWindowDetector.convertWindowEntry(
+            entry(bounds: CGRect(x: 100, y: 120, width: 600, height: 400)),
+            screenFrame: primaryScreen,
+            primaryScreenHeight: 900,
+            ownPID: ownPID
+        ))
+        #expect(primaryHit == CGRect(x: 100, y: 120, width: 600, height: 400))
+
+        // Upper monitor in Quartz global coordinates has negative Y above primary top.
+        let upperHit = try #require(ScrollWindowDetector.convertWindowEntry(
+            entry(bounds: CGRect(x: 50, y: -980, width: 500, height: 300)),
+            screenFrame: upperScreen,
+            primaryScreenHeight: 900,
+            ownPID: ownPID
+        ))
+        #expect(upperHit == CGRect(x: 50, y: 100, width: 500, height: 300))
+
+        #expect(ScrollWindowDetector.convertWindowEntry(
+            entry(pid: ownPID, bounds: CGRect(x: 100, y: 120, width: 600, height: 400)),
+            screenFrame: primaryScreen,
+            primaryScreenHeight: 900,
+            ownPID: ownPID
+        ) == nil)
+        #expect(ScrollWindowDetector.convertWindowEntry(
+            entry(layer: 3, bounds: CGRect(x: 100, y: 120, width: 600, height: 400)),
+            screenFrame: primaryScreen,
+            primaryScreenHeight: 900,
+            ownPID: ownPID
+        ) == nil)
+        #expect(ScrollWindowDetector.convertWindowEntry(
+            entry(alpha: 0.01, bounds: CGRect(x: 100, y: 120, width: 600, height: 400)),
+            screenFrame: primaryScreen,
+            primaryScreenHeight: 900,
+            ownPID: ownPID
+        ) == nil)
+        #expect(ScrollWindowDetector.convertWindowEntry(
+            entry(bounds: CGRect(x: 100, y: 120, width: 79, height: 200)),
+            screenFrame: primaryScreen,
+            primaryScreenHeight: 900,
+            ownPID: ownPID
+        ) == nil)
+    }
+
+    @Test func preferredInitialChoiceRemembersLastModeAndFallsBackToManualWithoutAccessibility() throws {
+        let suite = "traylet.scroll.tests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let grantedCoordinator = ScrollCaptureCoordinator(
+            checkScreenPermission: { true },
+            checkAccessibilityPermission: { true },
+            userDefaults: defaults
+        )
+        #expect(grantedCoordinator.preferredInitialChoice() == .autoDown)
+
+        defaults.set(ScrollModeChoice.autoUp.rawValue, forKey: "traylet.scrollCapture.lastChoice")
+        #expect(grantedCoordinator.preferredInitialChoice() == .autoUp)
+
+        let deniedCoordinator = ScrollCaptureCoordinator(
+            checkScreenPermission: { true },
+            checkAccessibilityPermission: { false },
+            userDefaults: defaults
+        )
+        #expect(deniedCoordinator.preferredInitialChoice() == .manual)
     }
 }

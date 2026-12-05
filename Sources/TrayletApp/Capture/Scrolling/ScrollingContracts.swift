@@ -120,4 +120,9 @@ struct ScrollCapturedFrame: Sendable {
 protocol ScrollCaptureDriving: Sendable {
     func capture(expected: ScrollTargetStamp) async throws -> ScrollCapturedFrame
     func scroll(_ direction: ScrollDirection, expected: ScrollTargetStamp) async throws
+    func stop() async
+}
+
+extension ScrollCaptureDriving {
+    func stop() async {}
 }

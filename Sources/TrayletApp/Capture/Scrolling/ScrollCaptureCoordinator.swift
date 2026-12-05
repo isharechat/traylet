@@ -3,10 +3,16 @@ import Combine
 import Foundation
 import TrayletCore
 
+enum ScrollFinishAction: Equatable, Sendable {
+    case edit
+    case copy
+}
+
 struct ScrollCaptureResult: @unchecked Sendable {
     let pixels: CGImage
     let backingScaleFactor: CGFloat
     let screenFrame: CGRect
+    let finishAction: ScrollFinishAction
 }
 
 /// Coordinates the full interactive scrolling capture flow:
@@ -18,7 +24,10 @@ struct ScrollCaptureResult: @unchecked Sendable {
     private let checkScreenPermission: @MainActor () -> Bool
     private let checkAccessibilityPermission: @MainActor () -> Bool
     private let requestAccessibilityPermission: @MainActor () -> Void
+    private let userDefaults: UserDefaults
     private let overlay = ScrollSelectionOverlay()
+
+    private static let lastChoiceDefaultsKey = "traylet.scrollCapture.lastChoice"
 
     private var session: ScrollCaptureSession?
     private var observations: Set<AnyCancellable> = []
@@ -30,19 +39,30 @@ struct ScrollCaptureResult: @unchecked Sendable {
     private var targetDisplayID: CGDirectDisplayID = 0
     private var targetScale: CGFloat = 2
     private var geometryRevision: UInt64 = 1
+    private var pendingFinishAction: ScrollFinishAction = .edit
     private var completion: ((Result<ScrollCaptureResult, any Error>) -> Void)?
-    private var startTask: Task<Void, Never>?
 
     init(
         driverFactory: @escaping @MainActor () -> any ScrollCaptureDriving = { NativeScrollCaptureDriver() },
         checkScreenPermission: @escaping @MainActor () -> Bool = { CGPreflightScreenCaptureAccess() },
         checkAccessibilityPermission: @escaping @MainActor () -> Bool = { AccessibilitySelectedText.isTrusted },
-        requestAccessibilityPermission: @escaping @MainActor () -> Void = { AccessibilitySelectedText.requestTrust() }
+        requestAccessibilityPermission: @escaping @MainActor () -> Void = { AccessibilitySelectedText.requestTrust() },
+        userDefaults: UserDefaults = .standard
     ) {
         self.driverFactory = driverFactory
         self.checkScreenPermission = checkScreenPermission
         self.checkAccessibilityPermission = checkAccessibilityPermission
         self.requestAccessibilityPermission = requestAccessibilityPermission
+        self.userDefaults = userDefaults
+    }
+
+    func preferredInitialChoice() -> ScrollModeChoice {
+        guard checkAccessibilityPermission() else { return .manual }
+        if let raw = userDefaults.string(forKey: Self.lastChoiceDefaultsKey),
+           let saved = ScrollModeChoice(rawValue: raw) {
+            return saved
+        }
+        return .autoDown
     }
 
     @discardableResult
@@ -68,14 +88,15 @@ struct ScrollCaptureResult: @unchecked Sendable {
         self.targetScale = screen.backingScaleFactor
         self.completion = completion
         self.geometryRevision &+= 1
+        self.pendingFinishAction = .edit
 
-        let initialChoice: ScrollModeChoice = checkAccessibilityPermission() ? .autoDown : .manual
+        let initialChoice = preferredInitialChoice()
 
         overlay.onStartCapture = { [weak self] globalAppKit, choice in
             self?.startCapturing(selectionAppKit: globalAppKit, choice: choice)
         }
-        overlay.onFinishCapture = { [weak self] in
-            self?.session?.finish()
+        overlay.onFinishCapture = { [weak self] action in
+            self?.finish(action: action)
         }
         overlay.onCancel = { [weak self] in
             self?.cancel()
@@ -97,13 +118,17 @@ struct ScrollCaptureResult: @unchecked Sendable {
     }
 
     func cancel() {
-        startTask?.cancel()
-        startTask = nil
         if let session, session.state.isBusy {
             session.cancel()
         } else {
             finishWith(.failure(FeatureIssue.cancelled))
         }
+    }
+
+    func finish(action: ScrollFinishAction = .edit) {
+        guard isBusy else { return }
+        pendingFinishAction = action
+        session?.finish()
     }
 
     private func startCapturing(selectionAppKit: CGRect, choice: ScrollModeChoice) {
@@ -120,6 +145,10 @@ struct ScrollCaptureResult: @unchecked Sendable {
             return
         }
 
+        userDefaults.set(choice.rawValue, forKey: Self.lastChoiceDefaultsKey)
+        overlay.model.choice = choice
+        pendingFinishAction = .edit
+
         let stamp = ScrollTargetStamp(
             targetID: UUID(),
             geometryRevision: geometryRevision,
@@ -135,7 +164,7 @@ struct ScrollCaptureResult: @unchecked Sendable {
         stitchConfig.minimumOverlapRows = max(24, min(64, pixelHeight / 6))
 
         var request = ScrollCaptureRequest(target: stamp, mode: choice.captureMode, stitching: stitchConfig)
-        request.intervalNanoseconds = choice.captureMode == .manual ? 55_000_000 : 140_000_000
+        request.intervalNanoseconds = choice.captureMode == .manual ? 55_000_000 : 75_000_000
         if choice.captureMode == .auto {
             // Extend pause & idle tolerance so lazy-loaded content can finish rendering before stopping.
             request.duplicateLimit = 8
@@ -172,17 +201,12 @@ struct ScrollCaptureResult: @unchecked Sendable {
             previousApp.activate()
         }
 
-        startTask?.cancel()
-        startTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 130_000_000)
-            guard let self, !Task.isCancelled, self.isBusy, self.session === session else { return }
-            do {
-                _ = try session.start(request) { [weak self] outcome in
-                    self?.handleOutcome(outcome)
-                }
-            } catch {
-                self.finishWith(.failure(error))
+        do {
+            _ = try session.start(request) { [weak self] outcome in
+                self?.handleOutcome(outcome)
             }
+        } catch {
+            self.finishWith(.failure(error))
         }
     }
 
@@ -207,7 +231,15 @@ struct ScrollCaptureResult: @unchecked Sendable {
                 return true
             }
             if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
-                session?.finish()
+                finish(action: .edit)
+                return true
+            }
+            if event.keyCode == 49, event.modifierFlags.intersection([.command, .control, .option]).isEmpty { // Space
+                finish(action: .edit)
+                return true
+            }
+            if event.keyCode == 8, event.modifierFlags.contains(.command) { // ⌘C
+                finish(action: .copy)
                 return true
             }
             return false
@@ -217,7 +249,7 @@ struct ScrollCaptureResult: @unchecked Sendable {
             if overlay.hudContains(screenPoint: screenPoint) {
                 return false
             }
-            session?.finish()
+            finish(action: .edit)
             return false
         }
         return false
@@ -237,7 +269,8 @@ struct ScrollCaptureResult: @unchecked Sendable {
             finishWith(.success(ScrollCaptureResult(
                 pixels: cgImage,
                 backingScaleFactor: targetScale,
-                screenFrame: targetScreenFrame
+                screenFrame: targetScreenFrame,
+                finishAction: pendingFinishAction
             )))
             return
         }
@@ -266,8 +299,6 @@ struct ScrollCaptureResult: @unchecked Sendable {
 
     private func finishWith(_ result: Result<ScrollCaptureResult, any Error>) {
         guard isBusy else { return }
-        startTask?.cancel()
-        startTask = nil
         removeMonitors()
         if let activationObserver {
             NotificationCenter.default.removeObserver(activationObserver)

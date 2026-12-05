@@ -277,4 +277,53 @@ struct ScrollStitcherTests {
         let thumb = try #require(stitcher.makePreviewThumbnail(maxWidth: 100, maxHeight: 200))
         #expect(thumb.width == 100 && thumb.height == 200)
     }
+
+    @Test func staticSideSidebarColumnsDoNotBreakOverlapMatching() throws {
+        var cfg = ScrollStitchConfiguration()
+        cfg.direction = .down
+        cfg.minimumOverlapRows = 24
+        cfg.detectStickyBands = false
+        cfg.ignoreHorizontalMargins = true
+
+        let width = 160
+        let frameHeight = 220
+        let sidebarWidth = 45 // ~28% fixed sidebar on the left
+        var sut = try ScrollStitcher(configuration: cfg)
+
+        func makeSplitFrame(scrollStartRow: Int) throws -> ScrollPixelBuffer {
+            var bytes = Data(count: width * frameHeight * 4)
+            bytes.withUnsafeMutableBytes { raw in
+                guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                for y in 0..<frameHeight {
+                    for x in 0..<width {
+                        let idx = (y * width + x) * 4
+                        if x < sidebarWidth {
+                            // Static vertically varying sidebar (stays at fixed screen Y, does NOT scroll).
+                            ptr[idx] = UInt8((y * 37 + x * 13) % 210)
+                            ptr[idx + 1] = UInt8((y * 53 + x * 7) % 210)
+                            ptr[idx + 2] = UInt8((y * 19 + x * 29) % 210)
+                        } else {
+                            let sy = scrollStartRow + y
+                            let block = sy / 12
+                            if sy % 12 < 8 {
+                                ptr[idx] = UInt8((block * 41 + x * 5) % 220)
+                                ptr[idx + 1] = UInt8((block * 67 + x * 3) % 220)
+                                ptr[idx + 2] = UInt8((block * 83 + sy * 11) % 220)
+                            } else {
+                                ptr[idx] = 246; ptr[idx + 1] = 248; ptr[idx + 2] = 250
+                            }
+                        }
+                        ptr[idx + 3] = 255
+                    }
+                }
+            }
+            return try ScrollPixelBuffer(width: width, height: frameHeight, rgba: bytes)
+        }
+
+        #expect(try sut.append(makeSplitFrame(scrollStartRow: 0)) == .accepted(newRows: 220, overlapRows: 0))
+        #expect(try sut.append(makeSplitFrame(scrollStartRow: 80)) == .accepted(newRows: 80, overlapRows: 140))
+        #expect(try sut.append(makeSplitFrame(scrollStartRow: 160)) == .accepted(newRows: 80, overlapRows: 140))
+        let result = try #require(try sut.image())
+        #expect(result.height == 380)
+    }
 }

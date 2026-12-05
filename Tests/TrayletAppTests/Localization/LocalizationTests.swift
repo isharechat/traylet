@@ -68,7 +68,10 @@ import Testing
             ("高斯模糊", "Gaussian Blur"),
             ("未保存的编辑会丢失。", "Unsaved edits will be lost."),
             ("服务拒绝凭据，请检查 API Key。", "The service rejected your credentials. Check the API Key."),
-            ("已取消截图文字识别；已有原文和译文已保留。", "Screenshot text recognition cancelled. Your existing source text and translation are preserved.")
+            ("已取消截图文字识别；已有原文和译文已保留。", "Screenshot text recognition cancelled. Your existing source text and translation are preserved."),
+            ("单击选中窗口，或拖动框选滚动区域 · Esc 取消", "Click a window or drag to select scrollable area · Esc to cancel"),
+            ("完成并直接复制到剪贴板 (⌘C)", "Finish and copy directly to clipboard (⌘C)"),
+            ("完成并打开标注编辑器 (Return)", "Finish and open annotation editor (Return)")
         ]
         for (source, expected) in examples { #expect(localization.text(source) == expected) }
     }

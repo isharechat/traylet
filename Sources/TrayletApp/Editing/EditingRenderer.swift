@@ -77,6 +77,14 @@ import TrayletCore
         guard let pixelRect = document.pixelBounds(imageSize: CGSize(width: cgImage.width, height: cgImage.height)) else {
             throw FeatureIssue.unavailable(L("无法合成截图。"))
         }
+        let marks = document.marks + (preview.map { [$0] } ?? [])
+        if marks.isEmpty && precomputedBlur == nil {
+            if pixelRect == CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height) {
+                return cgImage
+            }
+            guard let cropped = cgImage.cropping(to: pixelRect) else { throw FeatureIssue.unavailable(L("无法合成截图。")) }
+            return cropped
+        }
         let baseImage: CGImage
         let skipBlurs: Bool
         if let precomputedBlur, precomputedBlur.width == Int(pixelRect.width), precomputedBlur.height == Int(pixelRect.height), preview?.tool != .blur {
@@ -85,7 +93,6 @@ import TrayletCore
             guard let cropped = cgImage.cropping(to: pixelRect) else { throw FeatureIssue.unavailable(L("无法合成截图。")) }
             baseImage = cropped; skipBlurs = false
         }
-        let marks = document.marks + (preview.map { [$0] } ?? [])
         return try withSelectionContext(base: baseImage, selection: selection, drawFlipped: { context, bounds, scratch in
             // Blur only ever softens the screenshot itself: blurs run first on the bare pixels, then every shape,
             // line and text is drawn on top so annotation colors are never smeared or tinted by a blur.
