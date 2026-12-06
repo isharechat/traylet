@@ -41,6 +41,10 @@ import SwiftUI
     }
     @StateObject private var permissionStatus = PermissionStatus()
     @State private var confirmPreferenceRecovery = false
+    @State private var copiedVersionInfo = false
+    @State private var copyFeedbackTask: Task<Void, Never>?
+    @State private var showLicenseSheet = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var english: Bool { localization.english }
     private func text(_ chinese: String, _ english: String) -> String { self.english ? english : chinese }
     var body: some View {
@@ -71,15 +75,55 @@ import SwiftUI
             }
         }
         .onChange(of: navigation.current) { _, _ in shortcuts.cancel() }
-        .onDisappear { shortcuts.cancel() }
+        .onDisappear {
+            shortcuts.cancel()
+            copyFeedbackTask?.cancel()
+        }
+        .sheet(isPresented: $showLicenseSheet) { aboutLicenseSheet }
     }
 
     static let repositoryURL = URL(string: "https://github.com/isharechat/traylet")!
+    static let releasesURL = URL(string: "https://github.com/isharechat/traylet/releases")!
+    static let issuesURL = URL(string: "https://github.com/isharechat/traylet/issues")!
 
     static func appSummary(english: Bool) -> String {
         english
-            ? "Lightweight native macOS menu bar utility for screenshot annotation, text and screenshot translation, OCR, and local clipboard history."
-            : "轻量原生 macOS 菜单栏工具，集成截图与标注、输入/截图翻译、OCR 识别与本机剪贴板历史。"
+            ? "Lightweight native macOS menu bar utility for screenshot annotation, translation, OCR, and clipboard history."
+            : "轻量原生 macOS 菜单栏工具，集成截图标注、翻译、OCR 与剪贴板历史。"
+    }
+
+    static func currentMacOSVersionString() -> String {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return v.patchVersion > 0
+            ? "macOS \(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+            : "macOS \(v.majorVersion).\(v.minorVersion)"
+    }
+
+    static func diagnosticVersionString(version: String, build: String, osVersion: String = currentMacOSVersionString()) -> String {
+        "Traylet \(version) (Build \(build)) · \(osVersion)"
+    }
+
+    static func thirdPartyNoticeText(english: Bool) -> String {
+        english
+            ? "Uses Apple-provided macOS system frameworks only. Package.swift declares no third-party Swift package dependencies and bundles no paid third-party components."
+            : "仅使用 Apple 提供的 macOS 系统框架，Package.swift 未声明第三方 Swift 包依赖，无第三方付费组件。"
+    }
+
+    static func lastCheckedCaption(date: Date, english: Bool, calendar: Calendar = .current, now: Date = Date()) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        if calendar.isDate(date, inSameDayAs: now) {
+            formatter.dateFormat = "HH:mm"
+            let time = formatter.string(from: date)
+            return english
+                ? "Last checked: Today \(time) · Read-only via GitHub Releases"
+                : "上次检查：今天 \(time) · 仅从 GitHub Releases 只读查询"
+        }
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        let dateTime = formatter.string(from: date)
+        return english
+            ? "Last checked: \(dateTime) · Read-only via GitHub Releases"
+            : "上次检查：\(dateTime) · 仅从 GitHub Releases 只读查询"
     }
 
     private var toolbar: some View {
@@ -223,94 +267,285 @@ import SwiftUI
         L(action.title)
     }
     private var about: some View {
-        Form {
-            Section {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(spacing: 14) {
-                        BrandIcon(size: 52)
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("Traylet").font(.headline)
-                            StatusPill(text: version, tint: .accentColor)
-                        }
-                    }
-                    Text(Self.appSummary(english: english))
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(.vertical, 4)
-                LabeledContent(text("开源项目", "Open Source")) {
-                    Link(destination: Self.repositoryURL) {
-                        HStack(spacing: 4) {
-                            Text("github.com/isharechat/traylet")
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.caption)
-                        }
-                    }
-                    .help(Self.repositoryURL.absoluteString)
-                }
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: 14) {
+                aboutHero
+                aboutUpdatesSection
+                aboutOpenSourceSection
             }
-            Section {
-                Toggle(text("自动检查更新", "Check for updates automatically"),
-                       isOn: Binding(get: { preferences.value.autoCheckUpdates }, set: actions.setAutoCheckUpdates))
-                Toggle(text("包含开源预览版", "Include open-source preview releases"),
-                       isOn: Binding(get: { preferences.value.includePreviewUpdates }, set: actions.setIncludePreviewUpdates))
+            .padding(.horizontal, 20)
+            .padding(.vertical, 16)
+        }
+    }
+
+    private var aboutHero: some View {
+        VStack(spacing: 8) {
+            BrandIcon(size: 64)
+                .shadow(color: Color.accentColor.opacity(0.22), radius: 8, y: 3)
+            Text("Traylet")
+                .font(.system(size: 18, weight: .bold))
+            VersionCopyPill(
+                label: version,
+                copied: copiedVersionInfo,
+                copiedText: text("已复制", "Copied"),
+                helpText: text("点击复制版本与系统诊断信息", "Click to copy version and system diagnostic info")
+            ) {
+                copyDiagnosticVersionInfo()
+            }
+            Text(Self.appSummary(english: english))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 2)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.bottom, 4)
+    }
+
+    private var aboutUpdatesSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(text("软件更新", "Software Updates"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+            AboutGroupedCard {
                 updateStatusRow
-            } header: {
-                Text(text("软件更新", "Software Updates"))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                Divider()
+                HStack(spacing: 12) {
+                    Text(text("自动检查更新", "Check for updates automatically"))
+                        .font(.body)
+                    Spacer(minLength: 8)
+                    Toggle(text("自动检查更新", "Check for updates automatically"),
+                           isOn: Binding(get: { preferences.value.autoCheckUpdates }, set: actions.setAutoCheckUpdates))
+                        .labelsHidden()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                Divider()
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(text("包含开源预览版", "Include open-source preview releases"))
+                            .font(.body)
+                        Text(text("接收 beta / preview 通道更新", "Receive beta and preview channel releases"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Toggle(text("包含开源预览版", "Include open-source preview releases"),
+                           isOn: Binding(get: { preferences.value.includePreviewUpdates }, set: actions.setIncludePreviewUpdates))
+                        .labelsHidden()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
             }
-            Section {
-                DisclosureGroup(text("第三方声明", "Third-party notices")) {
-                    Text(text("仅使用 Apple 系统框架，无第三方付费依赖。", "Uses Apple system frameworks only. No paid third-party dependencies."))
-                        .font(.callout).foregroundStyle(.secondary).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private var aboutOpenSourceSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(text("开源与许可", "Open Source & Legal"))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 4)
+            AboutGroupedCard {
+                HStack {
+                    Text(text("GitHub 仓库", "GitHub Repository"))
+                    Spacer()
+                    aboutExternalLink("isharechat/traylet", destination: Self.repositoryURL)
+                        .help(Self.repositoryURL.absoluteString)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                Divider()
+                HStack {
+                    Text(text("更新日志与问题反馈", "Changelog & Feedback"))
+                    Spacer()
+                    HStack(spacing: 6) {
+                        aboutExternalLink("Releases", destination: Self.releasesURL)
+                        Text("·").foregroundStyle(.tertiary)
+                        aboutExternalLink("Issues", destination: Self.issuesURL)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                Divider()
+                AboutActionRow(
+                    title: text("许可与第三方声明", "License & Third-Party Notices"),
+                    trailingDetail: "MIT License"
+                ) {
+                    showLicenseSheet = true
                 }
             }
         }
+    }
+
+    private func aboutExternalLink(_ label: String, destination: URL) -> some View {
+        Link(destination: destination) {
+            HStack(spacing: 3) {
+                Text(label)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(Color.accentColor)
+        }
+    }
+
+    private var aboutLicenseSheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(text("许可与第三方声明", "License & Third-Party Notices"))
+                .font(.headline)
+                .padding(.horizontal, 20)
+                .padding(.top, 18)
+                .padding(.bottom, 12)
+            Divider()
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("MIT License")
+                        .font(.subheadline.weight(.semibold))
+                    Text("Copyright (c) 2026 Traylet contributors")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: Design.Radius.control))
+                Text(Self.thirdPartyNoticeText(english: english))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            .padding(20)
+            Divider()
+            HStack {
+                Spacer()
+                Button(text("完成", "Done")) { showLicenseSheet = false }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
+        }
+        .frame(width: 420)
     }
 
     @ViewBuilder
     private var updateStatusRow: some View {
         switch updater.state {
         case .idle:
-            LabeledContent(text("检查更新", "Updates")) { checkUpdatesButton }
+            let subtitle = updater.lastCheckedAt.map { Self.lastCheckedCaption(date: $0, english: english) }
+                ?? text("仅从 GitHub Releases 只读查询版本信息与校验文件", "Queries GitHub Releases read-only for version metadata and checksums")
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Circle().fill(Color.secondary.opacity(0.45)).frame(width: 8, height: 8)
+                        Text(text("版本检查就绪", "Ready to check"))
+                            .font(.body.weight(.semibold))
+                    }
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                checkUpdatesButton
+            }
         case .checking:
-            updateProgressRow(text("正在检查 GitHub Releases…", "Checking GitHub Releases…"))
-        case .upToDate:
-            HStack {
-                Label(text("已是最新版本", "You're up to date"), systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.secondary)
-                Spacer()
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(text("正在检查更新…", "Checking for updates…"))
+                            .font(.body.weight(.semibold))
+                    }
+                    Text(text("正在从 GitHub Releases 只读查询", "Querying GitHub Releases read-only"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
+                Button(text("检查中…", "Checking…")) {}
+                    .disabled(true)
+            }
+        case .upToDate(let date):
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Circle().fill(Color.green).frame(width: 8, height: 8)
+                        Text(text("已是最新版本", "You're up to date"))
+                            .font(.body.weight(.semibold))
+                    }
+                    Text(Self.lastCheckedCaption(date: date, english: english))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 8)
                 checkUpdatesButton
             }
         case .available(let release):
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label(text("发现新版本", "Update available") + ": \(release.displayVersion)", systemImage: "arrow.down.circle.fill")
-                        .font(.subheadline.weight(.medium))
-                    Spacer()
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Circle().fill(Color.accentColor).frame(width: 8, height: 8)
+                            Text(text("有可用更新", "Update available"))
+                                .font(.body.weight(.semibold))
+                        }
+                        Text(text("发现新版本 \(release.displayVersion)", "Found version \(release.displayVersion)"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 8)
+                    Button(text("重新检查", "Recheck")) {
+                        Task { await updater.checkForUpdates(manual: true) }
+                    }
                 }
-                if !release.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text(release.releaseNotes)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(text("发现新版本", "Update available") + ": \(release.displayVersion)")
+                        .font(.subheadline.weight(.semibold))
+                    if !release.releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        Text(release.releaseNotes)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(4)
+                    }
+                    HStack(spacing: 8) {
+                        if release.downloadURL != nil && release.sha256URL != nil {
+                            Button(text("下载并校验", "Download & Verify")) {
+                                Task { await updater.downloadUpdate() }
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                        githubButton(for: release)
+                        Button(text("跳过此版本", "Skip This Version")) {
+                            updater.skipVersion(release)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(10)
+                .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: Design.Radius.control))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Design.Radius.control)
+                        .strokeBorder(Color.accentColor.opacity(0.22), lineWidth: 0.75)
+                )
+            }
+        case .downloading(let release):
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text(text("正在下载更新…", "Downloading update…"))
+                            .font(.body.weight(.semibold))
+                    }
+                    Text(text("正在下载并校验 SHA-256", "Downloading and verifying SHA-256") + " (\(release.displayVersion))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                        .lineLimit(4)
                 }
-                HStack(spacing: 8) {
-                    if release.downloadURL != nil && release.sha256URL != nil {
-                        Button(text("下载并校验", "Download & Verify")) {
-                            Task { await updater.downloadUpdate() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                    }
-                    githubButton(for: release)
-                    Button(text("跳过此版本", "Skip This Version")) {
-                        updater.skipVersion(release)
-                    }
-                }
+                Spacer(minLength: 8)
             }
-            .padding(.vertical, 4)
-        case .downloading(let release):
-            updateProgressRow(text("正在下载并校验 SHA-256…", "Downloading and verifying SHA-256…") + " (\(release.displayVersion))")
         case .readyToInstall(let release, _, let canReplaceInPlace):
             VStack(alignment: .leading, spacing: 8) {
                 Label(text("SHA-256 校验通过", "SHA-256 verified") + " (\(release.displayVersion))", systemImage: "checkmark.seal.fill")
@@ -328,18 +563,50 @@ import SwiftUI
                     githubButton(for: release)
                 }
             }
-            .padding(.vertical, 4)
         case .failed(let message):
-            VStack(alignment: .leading, spacing: 6) {
-                Label(L(message), systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                        Text(text("检查更新失败", "Update check failed"))
+                            .font(.body.weight(.semibold))
+                    }
+                    Text(L(message))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
                 Button(text("重试", "Retry")) {
                     Task { await updater.checkForUpdates(manual: true) }
                 }
             }
         }
     }
+
+    private func copyDiagnosticVersionInfo() {
+        let diagnostic = Self.diagnosticVersionString(version: releaseVersionString, build: buildNumberString)
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(diagnostic, forType: .string)
+        copyFeedbackTask?.cancel()
+        if reduceMotion {
+            copiedVersionInfo = true
+        } else {
+            withAnimation(Design.Animation.snappy) { copiedVersionInfo = true }
+        }
+        copyFeedbackTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1600))
+            guard !Task.isCancelled else { return }
+            if reduceMotion {
+                copiedVersionInfo = false
+            } else {
+                withAnimation(Design.Animation.snappy) { copiedVersionInfo = false }
+            }
+        }
+    }
+
     private var checkUpdatesButton: some View {
         Button(text("检查更新", "Check for Updates")) {
             Task { await updater.checkForUpdates(manual: true) }
@@ -350,16 +617,14 @@ import SwiftUI
     private func githubButton(for release: UpdateRelease) -> some View {
         Button(text("在 GitHub 查看", "View on GitHub")) { updater.openReleasePage(release) }
     }
-    private func updateProgressRow(_ title: String) -> some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text(title).foregroundStyle(.secondary)
-        }
+    private var releaseVersionString: String {
+        Bundle.main.trayletReleaseVersion ?? text("开发版", "Development")
+    }
+    private var buildNumberString: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
     }
     private var version: String {
-        let version = Bundle.main.trayletReleaseVersion ?? text("开发版", "Development")
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
-        return "\(version) (\(text("构建", "build")) \(build))"
+        "\(releaseVersionString) (\(text("构建", "build")) \(buildNumberString))"
     }
 }
 
@@ -437,7 +702,113 @@ private struct ShortcutRecorderButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+                .help(helpText)
+                .accessibilityLabel(title + accessibilitySuffix)
+    }
+}
+
+private struct AboutGroupedCard<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+    @ObservedObject private var appearance = AppearanceState.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var usesGlass: Bool { appearance.glassActive && !reduceTransparency && contrast != .increased }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                usesGlass
+                    ? Color.primary.opacity(colorScheme == .dark ? 0.05 : 0.028)
+                    : Design.SolidSurface.capsuleFill(for: colorScheme),
+                in: RoundedRectangle(cornerRadius: Design.Radius.card)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Design.Radius.card)
+                    .strokeBorder(
+                        usesGlass
+                            ? Color(nsColor: .separatorColor).opacity(contrast == .increased ? 0.85 : 0.35)
+                            : Design.SolidSurface.capsuleStroke(for: colorScheme, highContrast: contrast == .increased),
+                        lineWidth: contrast == .increased ? 1 : 0.75
+                    )
+            )
+            .clipShape(RoundedRectangle(cornerRadius: Design.Radius.card))
+    }
+}
+
+private struct VersionCopyPill: View {
+    let label: String
+    let copied: Bool
+    let copiedText: String
+    let helpText: String
+    let action: () -> Void
+    @State private var hovering = false
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let tint: Color = copied ? .green : .accentColor
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if copied {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                }
+                Text(copied ? copiedText : label)
+                    .font(.caption.weight(.medium))
+                    .monospacedDigit()
+                if !copied {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 10, weight: .medium))
+                }
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 10)
+            .frame(height: 22)
+            .background(tint.opacity(hovering ? 0.16 : 0.11), in: Capsule())
+            .overlay {
+                if contrast == .increased {
+                    Capsule().strokeBorder(tint.opacity(0.65), lineWidth: 1)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
         .help(helpText)
-        .accessibilityLabel(title + accessibilitySuffix)
+        .accessibilityLabel(copied ? copiedText : label)
+    }
+}
+
+private struct AboutActionRow: View {
+    let title: String
+    let trailingDetail: String
+    let action: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .foregroundStyle(.primary)
+                Spacer()
+                HStack(spacing: 5) {
+                    Text(trailingDetail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(hovering ? Color.primary.opacity(0.035) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
     }
 }

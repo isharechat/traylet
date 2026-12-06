@@ -309,10 +309,31 @@ import Testing
 
     @Test func aboutMetadataIncludesSummaryAndRepositoryLink() {
         #expect(SettingsWorkspaceView.repositoryURL == URL(string: "https://github.com/isharechat/traylet"))
+        #expect(SettingsWorkspaceView.releasesURL == URL(string: "https://github.com/isharechat/traylet/releases"))
+        #expect(SettingsWorkspaceView.issuesURL == URL(string: "https://github.com/isharechat/traylet/issues"))
         let zhSummary = SettingsWorkspaceView.appSummary(english: false)
         let enSummary = SettingsWorkspaceView.appSummary(english: true)
         #expect(!zhSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         #expect(!enSummary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         #expect(zhSummary != enSummary)
+        let zhNotice = SettingsWorkspaceView.thirdPartyNoticeText(english: false)
+        let enNotice = SettingsWorkspaceView.thirdPartyNoticeText(english: true)
+        #expect(zhNotice.contains("Apple") && enNotice.contains("Apple") && zhNotice != enNotice)
+        #expect(SettingsWorkspaceView.diagnosticVersionString(version: "0.1.0-beta.29", build: "29", osVersion: "macOS 26.5") == "Traylet 0.1.0-beta.29 (Build 29) · macOS 26.5")
+    }
+
+    @Test func aboutLastCheckedCaptionFormatsTodayAndEarlierDates() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = Date(timeIntervalSince1970: 1_765_022_820) // 2025-12-06 12:07 UTC
+        let sameDay = Date(timeIntervalSince1970: 1_765_011_900) // 2025-12-06 09:05 UTC
+        let earlier = Date(timeIntervalSince1970: 1_764_925_500) // 2025-12-05 09:05 UTC
+        let zhToday = SettingsWorkspaceView.lastCheckedCaption(date: sameDay, english: false, calendar: calendar, now: now)
+        let enToday = SettingsWorkspaceView.lastCheckedCaption(date: sameDay, english: true, calendar: calendar, now: now)
+        #expect(zhToday.contains("今天") && enToday.contains("Today"))
+        let zhEarlier = SettingsWorkspaceView.lastCheckedCaption(date: earlier, english: false, calendar: calendar, now: now)
+        let enEarlier = SettingsWorkspaceView.lastCheckedCaption(date: earlier, english: true, calendar: calendar, now: now)
+        #expect(!zhEarlier.contains("今天") && zhEarlier.contains("2025-12-05"))
+        #expect(!enEarlier.contains("Today") && enEarlier.contains("2025-12-05"))
     }
 }

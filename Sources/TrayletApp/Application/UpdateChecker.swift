@@ -502,7 +502,7 @@ struct SystemUpdateInstaller: UpdateInstalling {
     static let defaultFeedURL = URL(string: "https://api.github.com/repos/isharechat/traylet/releases?per_page=10")!
 
     @Published private(set) var state: UpdateState = .idle
-    private(set) var lastCheckedAt: Date?
+    @Published private(set) var lastCheckedAt: Date?
 
     private let preferences: PreferencesStore
     private let actions: SettingsActions

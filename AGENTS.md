@@ -6,7 +6,8 @@
 
 ## 协作与迭代工作流
 
-1. **大改先对齐设计与原型**：涉及整体排版、交互重构或新界面时，先参考 Figma 设计稿、同步更新[交互原型](docs/prototype/index.html)与[设计规范](docs/development/design.md)，收敛确认后再改造原生 SwiftUI / AppKit 代码。
+1. **Stitch 原型图始终保持最新（先对齐设计再落地代码）**：Stitch 项目 **`Traylet macOS Prototype`**（`projects/14170263427367915595`）是视觉原型与页面结构的最新基准。凡涉及界面排版、页面结构、视觉细节或交互重构，必须同步更新对应的 Stitch 页面、本地[交互原型](docs/prototype/index.html)与[设计规范](docs/development/design.md)，收敛确认后再改造原生 SwiftUI / AppKit 代码，确保 Stitch 中的原型图永远与最新设计与实现一致。
+   - **Stitch 画布原地替换约束**：使用 Stitch `edit_screens` 修改已有页面时，工具会生成新的 screen ID 并默认放到画布新坐标而将旧页面留在原位；每次 `edit_screens` 完成后，**必须**紧接着调用 `update_project(updateMask: ["screen_instances"])` 将原编号槽位（保持原 `x`、`y`、`width`、`height`、`label`）的 `sourceScreen` 原地替换为新生成的 screen ID，并清理多余的临时重叠实例，再调用 `get_project` 核验画布整洁且无旧页面残留。
 2. **真机反馈按清单逐项闭环**：用户基于真机体验给出编号问题清单（如 `1. 2. 3.`）时，逐项定位根因并一并修复，不遗漏或弱化任意条目；涉及交互或性能问题（如窗口/图片拖动卡顿）须从根因优化，避免表层修补。
 3. **默认端到端完成本地验证**：修改代码后自主补齐/更新对应单元测试与中英文文案覆盖，执行构建与测试并确认通过，再汇报结果。
 4. **“提交并推送构建新版本”标准闭环**：当用户要求提交、推送并构建新版本时，按顺序一次性完成以下流程（无需中途反复确认）：
