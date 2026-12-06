@@ -10,7 +10,7 @@ import AppKit
             (.ocr, "text.viewfinder", "OCR"),
             (.clipboard, "doc.on.clipboard", "Clipboard")]
         for (index, row) in rows.enumerated() {
-            if index == 3 || index == 6 { menu.addItem(.separator()) }
+            if index == 3 || index == 5 || index == 6 { menu.addItem(.separator()) }
             let item = NSMenuItem(title: english ? row.2 : row.0.title, action: action, keyEquivalent: "")
             item.target = target; item.representedObject = row.0.rawValue
             item.image = NSImage(systemSymbolName: row.1, accessibilityDescription: item.title)
@@ -20,7 +20,6 @@ import AppKit
         menu.addItem(.separator())
         for (title, id, symbol, key) in [(english ? "Settings" : "设置", "settings", "gearshape", ","),
                                        (english ? "Quit" : "退出", "quit", "power", "q")] {
-            if id == "quit" { menu.addItem(.separator()) }
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
             item.keyEquivalentModifierMask = [.command]; item.target = target; item.representedObject = id
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title); menu.addItem(item)

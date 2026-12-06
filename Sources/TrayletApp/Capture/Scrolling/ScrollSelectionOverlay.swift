@@ -92,7 +92,7 @@ enum ScrollHUDLayout {
     static func hudFrame(
         forSelectionAppKit selection: CGRect,
         in screenFrame: CGRect,
-        hudSize: CGSize = CGSize(width: 184, height: 324)
+        hudSize: CGSize = CGSize(width: 220, height: 324)
     ) -> CGRect {
         let gap: CGFloat = 14
         let margin: CGFloat = 12
@@ -219,7 +219,7 @@ enum ScrollHUDLayout {
         canvas.setCapturing(true)
         panel.ignoresMouseEvents = true
 
-        let hudSize = CGSize(width: 196, height: 324)
+        let hudSize = CGSize(width: 220, height: 324)
         let hudRect = ScrollHUDLayout.hudFrame(forSelectionAppKit: selectionAppKit, in: screenFrame, hudSize: hudSize)
 
         let hudView = ScrollProgressHUDView(
@@ -810,15 +810,15 @@ private struct ScrollProgressHUDView: View {
 
     private var statusTitle: String {
         if model.manualMismatchWarning {
-            return L("滚动过快，请略微回调以衔接")
+            return L("滚动过快")
         }
         if model.waitingForLazyLoad {
-            return L("等待页面加载…")
+            return L("等待加载…")
         }
         switch model.choice {
-        case .autoDown: return L("自动向下滚动…")
-        case .autoUp: return L("自动向上滚动…")
-        case .manual: return L("手动滚动中 · 完成后复制或编辑")
+        case .autoDown: return L("自动向下")
+        case .autoUp: return L("自动向上")
+        case .manual: return L("手动")
         }
     }
 
@@ -849,18 +849,23 @@ private struct ScrollProgressHUDView: View {
                     .strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.75)
             )
 
-            VStack(alignment: .leading, spacing: 3) {
-                HStack {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
                     Text("\(model.pixelWidth) × \(model.pixelHeight)")
-                        .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                         .monospacedDigit()
-                    Spacer()
-                    StatusPill(text: "\(model.capturedFrames)", tint: .accentColor)
+                    StatusPill(text: String(format: L("%d 帧"), model.capturedFrames), tint: .accentColor)
+                    Spacer(minLength: 4)
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(model.manualMismatchWarning ? Color.orange : Color.green)
+                            .frame(width: 6, height: 6)
+                        Text(statusTitle)
+                            .font(.caption)
+                            .foregroundStyle(model.manualMismatchWarning ? .orange : .secondary)
+                            .lineLimit(1)
+                    }
                 }
-                Text(statusTitle)
-                    .font(.caption)
-                    .foregroundStyle(model.manualMismatchWarning ? .orange : .secondary)
-                    .lineLimit(1)
             }
 
             HStack(spacing: 6) {
@@ -881,13 +886,17 @@ private struct ScrollProgressHUDView: View {
                 .help(L("完成并直接复制到剪贴板 (⌘C)"))
 
                 Button { onFinish(.edit) } label: {
-                    Text(L("编辑"))
-                        .font(.callout.weight(.medium))
-                        .lineLimit(1)
-                        .foregroundStyle(.primary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 28)
-                        .background(Color.primary.opacity(0.09), in: Capsule())
+                    HStack(spacing: 4) {
+                        Image(systemName: "pencil")
+                            .font(.system(size: 11, weight: .medium))
+                        Text(L("编辑"))
+                            .font(.callout.weight(.medium))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 28)
+                    .background(Color.primary.opacity(0.09), in: Capsule())
                 }
                 .buttonStyle(.plain)
                 .help(L("完成并打开标注编辑器 (Return)"))
@@ -896,7 +905,7 @@ private struct ScrollProgressHUDView: View {
             }
         }
         .padding(12)
-        .frame(width: 196, height: 324)
+        .frame(width: 220, height: 324)
         .environment(\.locale, Locale(identifier: english ? "en" : "zh-Hans"))
     }
 }

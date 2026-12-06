@@ -15,7 +15,7 @@ struct TranslationEngineIcon: View {
             case .ai: Image(systemName: "sparkles").font(.system(size: size * 0.86, weight: .medium))
             case .deepl: SVGShape(base: SVGPaths.deepLPath).stroke(tint, style: Self.lineStyle(size: size)).frame(width: size * 0.84, height: size * 0.84)
             case .google: SVGShape(base: SVGPaths.googlePath).stroke(tint, style: Self.lineStyle(size: size)).frame(width: size * 0.82, height: size * 0.82)
-            case .myMemory: Image(systemName: "memorychip").font(.system(size: size * 0.86, weight: .medium))
+            case .myMemory: Image(systemName: "bubble.left.and.bubble.right").font(.system(size: size * 0.82, weight: .medium))
             }
         }
         .foregroundStyle(tint).frame(width: size, height: size)

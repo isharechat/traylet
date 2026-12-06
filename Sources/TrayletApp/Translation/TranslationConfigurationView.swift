@@ -11,6 +11,7 @@ struct TranslationConfigurationView: View {
     @State private var promptExpanded: Bool
     @State private var expanded: Set<TranslationEngineChoice>
     @State private var dragging: TranslationEngineChoice?
+    @State private var hoveredEngine: TranslationEngineChoice?
     @State private var endpointDraft: String
     @State private var modelDraft: String
     @State private var credentialDraft: String
@@ -18,9 +19,16 @@ struct TranslationConfigurationView: View {
     @State private var customPromptDraft: String
     @State private var debounceTask: Task<Void, Never>?
     @FocusState private var modelFieldFocused: Bool
+    private let canReuseOCR: Bool
+    private let onReuseOCR: (() -> Void)?
+
     init(configuration: TranslationConfiguration, expanded: Set<TranslationEngineChoice> = [],
-         languagePacks: TranslationLanguagePackController = TranslationLanguagePackController()) {
+         languagePacks: TranslationLanguagePackController = TranslationLanguagePackController(),
+         canReuseOCR: Bool = false,
+         onReuseOCR: (() -> Void)? = nil) {
         self.configuration = configuration
+        self.canReuseOCR = canReuseOCR
+        self.onReuseOCR = onReuseOCR
         _promptExpanded = State(initialValue: !configuration.customPrompt.isEmpty)
         _expanded = State(initialValue: expanded)
         _languagePacks = StateObject(wrappedValue: languagePacks)
@@ -34,10 +42,10 @@ struct TranslationConfigurationView: View {
         Form {
             TranslationLanguagePackSettings(controller: languagePacks)
             Section(L("翻译窗口")) {
-                LabeledContent(L("显示引擎图标")) {
+                LabeledContent(L("常驻引擎图标")) {
                     HStack(spacing: 6) {
                         Text("\(configuration.maxVisible)").monospacedDigit()
-                        Stepper(L("显示引擎图标"), value: $configuration.maxVisible, in: TranslationConfiguration.visibleRange).labelsHidden()
+                        Stepper(L("常驻引擎图标"), value: $configuration.maxVisible, in: TranslationConfiguration.visibleRange).labelsHidden()
                     }
                     .help(L("翻译窗口会按此数量加宽最小宽度，保证最小窗口下图标全部可见；超出个数的引擎不显示。"))
                 }
@@ -99,7 +107,12 @@ struct TranslationConfigurationView: View {
                     withAnimation(Design.Animation.snappy) { if open { expanded.remove(engine) } else { expanded.insert(engine) } }
                 }
             }
-            EngineDefaultControl(isDefault: isDefault, title: title) {
+            EngineDefaultControl(
+                isDefault: isDefault,
+                title: title,
+                revealOnHover: true,
+                rowHovering: hoveredEngine == engine
+            ) {
                 configuration.engine = engine
             }
             if !isDefault {
@@ -109,6 +122,13 @@ struct TranslationConfigurationView: View {
             }
         }
         .frame(minHeight: 36).contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering {
+                hoveredEngine = engine
+            } else if hoveredEngine == engine {
+                hoveredEngine = nil
+            }
+        }
         .onDrag {
             guard !isDefault else { return NSItemProvider() }
             dragging = engine
@@ -121,14 +141,23 @@ struct TranslationConfigurationView: View {
             if !isDefault, list.last != engine { Button(L("下移") + " " + title) { configuration.move(engine, by: 1) } }
         }
     }
+    private var isAIConfigured: Bool {
+        isAIConfigurationReady(provider: configuration.provider, endpoint: endpointDraft, credential: credentialDraft)
+    }
+
+    private var isDeepLConfigured: Bool {
+        !deeplKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// A short capsule badge under an engine title, replacing the previous verbose subtitle.
     private func engineBadge(_ engine: TranslationEngineChoice) -> some View {
-        let tint: Color = switch engine {
-        case .system: .green
-        case .ai, .deepl: .accentColor
-        case .google, .myMemory: .secondary
+        let (label, tint): (String, Color) = switch engine {
+        case .system: ("离线", .green)
+        case .ai: isAIConfigured ? ("已配置", .green) : ("未配置", .orange)
+        case .deepl: isDeepLConfigured ? ("已配置", .green) : ("未配置", .orange)
+        case .google, .myMemory: ("免密钥", .secondary)
         }
-        return StatusPill(text: L(Self.note(engine)), tint: tint)
+        return StatusPill(text: L(label), tint: tint)
     }
     /// An open engine's settings are ordinary form rows right under it, indented past the checkbox.
     @ViewBuilder private func configurationRows(_ engine: TranslationEngineChoice) -> some View {
@@ -165,12 +194,18 @@ struct TranslationConfigurationView: View {
             }
             .padding(.top, 4)
         }
-        AIConfigActionRow(configuration: configuration, identifierPrefix: "translation", onCommit: flushDrafts) {
-            modelFieldFocused = true
-        }
+        AIConfigActionRow(
+            configuration: configuration,
+            identifierPrefix: "translation",
+            onCommit: flushDrafts,
+            onFocusModel: { modelFieldFocused = true },
+            reuseTitle: onReuseOCR == nil ? nil : "复用 AI OCR 配置",
+            reuseDisabled: !canReuseOCR,
+            onReuse: onReuseOCR
+        )
     }
     @ViewBuilder private var deeplConfiguration: some View {
-        SecureField(L("API Key"), text: debouncedBinding($deeplKeyDraft), prompt: Text(L("本机加密保存")))
+        SecureField(L("API Key"), text: debouncedBinding($deeplKeyDraft), prompt: Text(verbatim: "••••••••"))
             .onSubmit { flushDrafts() }
         HStack {
             Spacer()
@@ -203,9 +238,9 @@ struct TranslationConfigurationView: View {
     }
     private static func note(_ engine: TranslationEngineChoice) -> String {
         switch engine {
-        case .system: "本机 · 离线"
+        case .system: "离线"
         case .ai, .deepl: "需密钥"
-        case .google, .myMemory: "免费"
+        case .google, .myMemory: "免密钥"
         }
     }
 }
@@ -240,7 +275,7 @@ struct TranslationModelPicker: View {
                 VStack(spacing: 6) {
                     Image(systemName: "tray").font(.system(size: 18)).foregroundStyle(.tertiary)
                     Text(L("尚未获取模型")).font(.callout).foregroundStyle(.secondary)
-                    Text(L("先点击“获取模型”获取可用模型列表。")).font(.caption).foregroundStyle(.tertiary)
+                    Text(L("点击模型栏刷新图标获取可用模型列表。")).font(.caption).foregroundStyle(.tertiary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 88)
             } else {

@@ -58,6 +58,7 @@ enum PermissionKind: String, CaseIterable, Codable, Sendable {
     private let openScreenRecordingAction: @MainActor () -> Void
     private let openAccessibilityAction: @MainActor () -> Void
     private var hasRequestedScreenRecording = false
+    private var hasRequestedAccessibility = false
     private var observations: Set<AnyCancellable> = []
 
     init(
@@ -89,6 +90,7 @@ enum PermissionKind: String, CaseIterable, Codable, Sendable {
         screenRecordingGranted = readScreenRecording()
         if screenRecordingGranted { hasRequestedScreenRecording = false }
         accessibilityGranted = readAccessibility()
+        if accessibilityGranted { hasRequestedAccessibility = false }
     }
 
     func requestScreenRecording() {
@@ -106,7 +108,16 @@ enum PermissionKind: String, CaseIterable, Codable, Sendable {
     }
 
     func requestAccessibility() {
-        requestAccessibilityAction()
+        guard !readAccessibility() else {
+            refresh()
+            return
+        }
+        if !hasRequestedAccessibility {
+            hasRequestedAccessibility = true
+            requestAccessibilityAction()
+        } else {
+            openAccessibilityAction()
+        }
         refresh()
     }
 
@@ -129,7 +140,7 @@ enum PermissionKind: String, CaseIterable, Codable, Sendable {
 struct PermissionRow<Actions: View>: View {
     let symbol: String
     let title: String
-    let detail: String
+    var detail: String? = nil
     let granted: Bool
     var verticalPadding: CGFloat = Design.Space.m
     @ViewBuilder var actions: () -> Actions
@@ -145,13 +156,15 @@ struct PermissionRow<Actions: View>: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body.weight(.medium))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer(minLength: Design.Space.s)
             HStack(spacing: 6) {
                 StatusPill(
-                    text: L(granted ? "已允许" : "未允许"),
-                    tint: granted ? .green : .orange
+                    text: L(granted ? "已授权" : "未授权"),
+                    tint: granted ? .green : .red
                 )
                 actions()
             }
@@ -160,13 +173,13 @@ struct PermissionRow<Actions: View>: View {
     }
 }
 
-/// Login-item row for the Permissions pane. It shares the icon/title/detail lead of
+/// Login-item row for the Permissions pane. It shares the icon/title lead of
 /// `PermissionRow` but ends in a toggle instead of a status badge, because launch at
 /// login is an on/off registration rather than a TCC grant.
 struct LoginItemRow: View {
     let symbol: String
     let title: String
-    let detail: String
+    var detail: String? = nil
     let enabled: Bool
     let requiresApproval: Bool
     let setEnabled: (Bool) -> Void
@@ -182,7 +195,9 @@ struct LoginItemRow: View {
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.body.weight(.medium))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                if let detail, !detail.isEmpty {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
                 if requiresApproval {
                     Text(L("需在系统设置 → 通用 → 登录项中批准"))
                         .font(.caption).foregroundStyle(.orange)

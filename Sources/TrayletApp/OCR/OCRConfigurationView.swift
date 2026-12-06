@@ -13,9 +13,18 @@ struct OCRConfigurationView: View {
     @State private var promptDraft: String
     @State private var debounceTask: Task<Void, Never>?
     @FocusState private var modelFieldFocused: Bool
+    private let canReuseTranslation: Bool
+    private let onReuseTranslation: (() -> Void)?
 
-    init(configuration: OCRConfiguration, aiExpanded: Bool = false) {
+    init(
+        configuration: OCRConfiguration,
+        aiExpanded: Bool = false,
+        canReuseTranslation: Bool = false,
+        onReuseTranslation: (() -> Void)? = nil
+    ) {
         self.configuration = configuration
+        self.canReuseTranslation = canReuseTranslation
+        self.onReuseTranslation = onReuseTranslation
         _aiExpanded = State(initialValue: aiExpanded)
         _endpointDraft = State(initialValue: configuration.endpoint)
         _modelDraft = State(initialValue: configuration.model)
@@ -29,10 +38,9 @@ struct OCRConfigurationView: View {
 
     var body: some View {
         Form {
-            Section(L("识别与后处理")) {
-                Toggle(L("识别后自动复制到剪贴板"), isOn: $configuration.autoCopy)
+            Section(L("后处理")) {
+                Toggle(L("识别后自动复制"), isOn: $configuration.autoCopy)
                 Toggle(L("默认合并换行"), isOn: $configuration.mergeLineBreaks)
-                Toggle(L("本机 Vision 高精度识别"), isOn: $configuration.visionAccurate)
             }
             .toggleStyle(.switch)
 
@@ -67,18 +75,38 @@ struct OCRConfigurationView: View {
     private func engineRow(_ engine: OCREngineChoice) -> some View {
         let isDefault = configuration.defaultEngine == engine
         let title = L(engine.title)
+        let aiReady = isAIConfigurationReady(
+            provider: configuration.provider,
+            endpoint: endpointDraft,
+            credential: credentialDraft
+        )
         return HStack(spacing: 10) {
             engineIcon(engine)
                 .frame(width: 22)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                StatusPill(
-                    text: L(engine == .vision ? "本机 · 离线" : "需密钥"),
-                    tint: engine == .vision ? .green : .accentColor
-                )
+                if engine == .vision {
+                    StatusPill(text: L("离线"), tint: .green)
+                } else {
+                    StatusPill(
+                        text: L(aiReady ? "已配置" : "需密钥"),
+                        tint: aiReady ? .green : .accentColor
+                    )
+                }
             }
             Spacer(minLength: 8)
+            if engine == .vision {
+                HStack(spacing: 4) {
+                    Text(L("高精度"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Toggle(L("高精度"), isOn: $configuration.visionAccurate)
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .labelsHidden()
+                }
+            }
             if engine == .ai {
                 EngineConfigureButton(open: aiExpanded, title: title) {
                     withAnimation(Design.Animation.snappy) { aiExpanded.toggle() }
@@ -138,9 +166,15 @@ struct OCRConfigurationView: View {
                 PromptTextEditor(text: debouncedBinding($promptDraft), placeholder: L("留空使用默认提示词"))
             }
         }
-        AIConfigActionRow(configuration: configuration, identifierPrefix: "ocr", onCommit: flushDrafts) {
-            modelFieldFocused = true
-        }
+        AIConfigActionRow(
+            configuration: configuration,
+            identifierPrefix: "ocr",
+            onCommit: flushDrafts,
+            onFocusModel: { modelFieldFocused = true },
+            reuseTitle: onReuseTranslation == nil ? nil : "复用 AI 翻译配置",
+            reuseDisabled: !canReuseTranslation,
+            onReuse: onReuseTranslation
+        )
     }
 
     private func debouncedBinding(_ draft: Binding<String>) -> Binding<String> {

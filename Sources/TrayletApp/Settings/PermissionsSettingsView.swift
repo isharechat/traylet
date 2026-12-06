@@ -15,6 +15,24 @@ struct PermissionsSettingsView: View {
             Section {
                 row(.screenRecording)
                 row(.accessibility)
+            } header: {
+                HStack {
+                    Text(text("系统权限", "System Permissions"))
+                    Spacer()
+                    Button {
+                        status.refresh()
+                        actions.refreshLoginStatus()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(text("刷新状态", "Refresh Status"))
+                    .accessibilityLabel(text("刷新状态", "Refresh Status"))
+                }
+            }
+            Section(text("启动", "Startup")) {
                 loginRow
             }
         }
@@ -28,7 +46,6 @@ struct PermissionsSettingsView: View {
         LoginItemRow(
             symbol: PermissionKind.loginItem.symbol,
             title: PermissionKind.loginItem.title(english: english),
-            detail: PermissionKind.loginItem.detail(english: english),
             enabled: actions.loginEnabled,
             requiresApproval: actions.loginRequiresApproval,
             setEnabled: { actions.setLoginEnabled($0) }
@@ -37,15 +54,19 @@ struct PermissionsSettingsView: View {
 
     private func row(_ kind: PermissionKind) -> some View {
         let granted = kind == .screenRecording ? status.screenRecordingGranted : status.accessibilityGranted
-        return PermissionRow(symbol: kind.symbol, title: kind.title(english: english), detail: kind.detail(english: english), granted: granted, verticalPadding: 2) {
+        return PermissionRow(symbol: kind.symbol, title: kind.title(english: english), granted: granted, verticalPadding: 2) {
             if !granted {
-                Button(text("请求权限", "Request Permission")) {
+                Button(text("前往授权", "Grant Access")) {
                     if kind == .screenRecording { status.requestScreenRecording() } else { status.requestAccessibility() }
-                }.buttonStyle(.borderedProminent).controlSize(.small)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            } else {
+                Button(text("系统设置", "System Settings")) {
+                    if kind == .screenRecording { status.openScreenRecordingSettings() } else { status.openAccessibilitySettings() }
+                }
+                .controlSize(.small)
             }
-            Button(text("打开系统设置", "Open System Settings")) {
-                if kind == .screenRecording { status.openScreenRecordingSettings() } else { status.openAccessibilitySettings() }
-            }.controlSize(.small)
         }
     }
 }

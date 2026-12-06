@@ -116,14 +116,14 @@ import SwiftUI
             formatter.dateFormat = "HH:mm"
             let time = formatter.string(from: date)
             return english
-                ? "Last checked: Today \(time) · Read-only via GitHub Releases"
-                : "上次检查：今天 \(time) · 仅从 GitHub Releases 只读查询"
+                ? "Last checked: Today \(time)"
+                : "上次检查：今天 \(time)"
         }
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         let dateTime = formatter.string(from: date)
         return english
-            ? "Last checked: \(dateTime) · Read-only via GitHub Releases"
-            : "上次检查：\(dateTime) · 仅从 GitHub Releases 只读查询"
+            ? "Last checked: \(dateTime)"
+            : "上次检查：\(dateTime)"
     }
 
     private var toolbar: some View {
@@ -136,6 +136,13 @@ import SwiftUI
                     Button(text("取消录入", "Cancel Recording")) { shortcuts.cancel() }
                         .buttonStyle(.plain)
                         .font(.callout)
+                }
+            } else if navigation.current == .clipboard {
+                Mac27GlassCapsule(spacing: 4, horizontalPadding: 10) {
+                    Button(text("打开剪贴板", "Open Clipboard")) { clipboard.present() }
+                        .buttonStyle(.plain)
+                        .font(.callout)
+                        .fixedSize()
                 }
             }
         }
@@ -182,8 +189,35 @@ import SwiftUI
             switch navigation.current {
             case .general: general
             case .shortcuts: shortcutSettings
-            case .ocr: OCRConfigurationView(configuration: ocr)
-            case .translation: TranslationConfigurationView(configuration: translation, languagePacks: languagePacks)
+            case .ocr:
+                OCRConfigurationView(
+                    configuration: ocr,
+                    canReuseTranslation: isAIConfigurationReady(
+                        provider: translation.provider,
+                        endpoint: translation.endpoint,
+                        credential: translation.credential
+                    ),
+                    onReuseTranslation: {
+                        ocr.provider = translation.provider
+                        ocr.endpoint = translation.endpoint
+                        ocr.credential = translation.credential
+                    }
+                )
+            case .translation:
+                TranslationConfigurationView(
+                    configuration: translation,
+                    languagePacks: languagePacks,
+                    canReuseOCR: isAIConfigurationReady(
+                        provider: ocr.provider,
+                        endpoint: ocr.endpoint,
+                        credential: ocr.credential
+                    ),
+                    onReuseOCR: {
+                        translation.provider = ocr.provider
+                        translation.endpoint = ocr.endpoint
+                        translation.credential = ocr.credential
+                    }
+                )
             case .clipboard: ClipboardFeatureSettingsView(feature: clipboard)
             case .permissions: PermissionsSettingsView(status: permissionStatus, actions: actions)
             case .about: about
@@ -195,7 +229,7 @@ import SwiftUI
     }
     private var general: some View {
         Form {
-            Section {
+            Section(text("界面", "Interface")) {
                 Picker(text("语言", "Language"), selection: Binding(get: { preferences.value.language }, set: actions.setLanguage)) {
                     Text(text("跟随系统", "System")).tag(Language.system)
                     Text("简体中文").tag(Language.simplifiedChinese)
@@ -227,41 +261,64 @@ import SwiftUI
     }
     private var shortcutSettings: some View {
         Form {
-            Section {
-                ForEach(Action.allCases, id: \.self) { action in
-                    let chord = preferences.value.shortcuts.first(where: { $0.action == action })?.chord
-                    let recording = shortcuts.recordingAction == action
-                    LabeledContent(actionTitle(action)) {
-                        HStack(spacing: 6) {
-                            ShortcutRecorderButton(
-                                title: actionTitle(action),
-                                chordDisplay: chord?.display,
-                                recording: recording,
-                                promptText: text("请按组合键…", "Press shortcut…"),
-                                emptyText: text("未设置", "Not set"),
-                                helpText: text("录入快捷键；Esc 取消", "Record shortcut; Escape cancels"),
-                                accessibilitySuffix: text("快捷键", " shortcut")
-                            ) {
-                                shortcuts.begin(action)
-                            }
-                            Button { shortcuts.clear(action) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary) }
-                                .buttonStyle(.borderless).help(text("清空", "Clear") + " " + actionTitle(action))
-                                .accessibilityLabel(text("清空", "Clear") + " " + actionTitle(action))
-                                .disabled(chord == nil).opacity(chord == nil ? 0 : 1)
-                        }
-                    }
-                }
+            Section(text("截图", "Capture")) {
+                ForEach([Action.regionCapture, .screenCapture, .scrollingCapture], id: \.self, content: shortcutRow)
+            }
+            Section(text("翻译与识别", "Translation & OCR")) {
+                ForEach([Action.inputTranslation, .captureTranslation, .ocr], id: \.self, content: shortcutRow)
             }
             if let message = shortcuts.message {
-                Section { Label(L(message), systemImage: shortcuts.recordingAction == nil ? "exclamationmark.triangle" : "keyboard").textSelection(.enabled) }
-            }
-            Section {
-                HStack {
-                    Button(text("恢复默认", "Restore Defaults")) { shortcuts.restoreDefaults() }
-                    if shortcuts.recordingAction != nil { Button(text("取消录入", "Cancel Recording")) { shortcuts.cancel() } }
+                Section(text("剪贴板", "Clipboard")) {
+                    shortcutRow(.clipboard)
+                }
+                Section {
+                    Label(L(message), systemImage: shortcuts.recordingAction == nil ? "exclamationmark.triangle" : "keyboard")
+                        .textSelection(.enabled)
+                } footer: {
+                    shortcutFooterActions
+                }
+            } else {
+                Section {
+                    shortcutRow(.clipboard)
+                } header: {
+                    Text(text("剪贴板", "Clipboard"))
+                } footer: {
+                    shortcutFooterActions
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func shortcutRow(_ action: Action) -> some View {
+        let chord = preferences.value.shortcuts.first(where: { $0.action == action })?.chord
+        let recording = shortcuts.recordingAction == action
+        ShortcutSettingsRow(
+            title: actionTitle(action),
+            chordDisplay: chord?.display,
+            recording: recording,
+            promptText: text("请按组合键…", "Press shortcut…"),
+            emptyText: text("未设置", "Not set"),
+            helpText: text("录入快捷键；Esc 取消", "Record shortcut; Escape cancels"),
+            clearHelpText: text("清空", "Clear") + " " + actionTitle(action),
+            accessibilitySuffix: text("快捷键", " shortcut"),
+            onBegin: { shortcuts.begin(action) },
+            onClear: { shortcuts.clear(action) }
+        )
+    }
+
+    private var shortcutFooterActions: some View {
+        HStack {
+            Spacer()
+            if shortcuts.recordingAction != nil {
+                Button(text("取消录入", "Cancel Recording")) { shortcuts.cancel() }
+                    .buttonStyle(.borderless)
+            }
+            Button(text("恢复默认", "Restore Defaults")) { shortcuts.restoreDefaults() }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.top, 4)
     }
     private func actionTitle(_ action: Action) -> String {
         L(action.title)
@@ -292,12 +349,6 @@ import SwiftUI
             ) {
                 copyDiagnosticVersionInfo()
             }
-            Text(Self.appSummary(english: english))
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 2)
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, 4)
@@ -326,17 +377,20 @@ import SwiftUI
                 .padding(.vertical, 9)
                 Divider()
                 HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(text("包含开源预览版", "Include open-source preview releases"))
-                            .font(.body)
-                        Text(text("接收 beta / preview 通道更新", "Receive beta and preview channel releases"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(text("包含开源预览版", "Include open-source preview releases"))
+                        .font(.body)
                     Spacer(minLength: 8)
-                    Toggle(text("包含开源预览版", "Include open-source preview releases"),
-                           isOn: Binding(get: { preferences.value.includePreviewUpdates }, set: actions.setIncludePreviewUpdates))
-                        .labelsHidden()
+                    Toggle(
+                        text("包含开源预览版", "Include open-source preview releases"),
+                        isOn: Binding(
+                            get: { preferences.value.includePreviewUpdates },
+                            set: { value in
+                                actions.setIncludePreviewUpdates(value)
+                                Task { await updater.checkForUpdates(manual: false) }
+                            }
+                        )
+                    )
+                    .labelsHidden()
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 9)
@@ -366,7 +420,7 @@ import SwiftUI
                     HStack(spacing: 6) {
                         aboutExternalLink("Releases", destination: Self.releasesURL)
                         Text("·").foregroundStyle(.tertiary)
-                        aboutExternalLink("Issues", destination: Self.issuesURL)
+                        aboutExternalLink("Issues", destination: diagnosticIssuesURL)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -437,8 +491,6 @@ import SwiftUI
     private var updateStatusRow: some View {
         switch updater.state {
         case .idle:
-            let subtitle = updater.lastCheckedAt.map { Self.lastCheckedCaption(date: $0, english: english) }
-                ?? text("仅从 GitHub Releases 只读查询版本信息与校验文件", "Queries GitHub Releases read-only for version metadata and checksums")
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
@@ -446,24 +498,21 @@ import SwiftUI
                         Text(text("版本检查就绪", "Ready to check"))
                             .font(.body.weight(.semibold))
                     }
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if let lastCheckedAt = updater.lastCheckedAt {
+                        Text(Self.lastCheckedCaption(date: lastCheckedAt, english: english))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer(minLength: 8)
                 checkUpdatesButton
             }
         case .checking:
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text(text("正在检查更新…", "Checking for updates…"))
-                            .font(.body.weight(.semibold))
-                    }
-                    Text(text("正在从 GitHub Releases 只读查询", "Querying GitHub Releases read-only"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(text("正在检查更新…", "Checking for updates…"))
+                        .font(.body.weight(.semibold))
                 }
                 Spacer(minLength: 8)
                 Button(text("检查中…", "Checking…")) {}
@@ -620,6 +669,12 @@ import SwiftUI
     private var releaseVersionString: String {
         Bundle.main.trayletReleaseVersion ?? text("开发版", "Development")
     }
+    private var diagnosticIssuesURL: URL {
+        var components = URLComponents(url: Self.issuesURL.appendingPathComponent("new"), resolvingAgainstBaseURL: false)
+        let diagnostic = Self.diagnosticVersionString(version: releaseVersionString, build: buildNumberString)
+        components?.queryItems = [URLQueryItem(name: "body", value: "\n\n---\n\(diagnostic)")]
+        return components?.url ?? Self.issuesURL
+    }
     private var buildNumberString: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
     }
@@ -704,6 +759,47 @@ private struct ShortcutRecorderButton: View {
         .onHover { hovering = $0 }
                 .help(helpText)
                 .accessibilityLabel(title + accessibilitySuffix)
+    }
+}
+
+private struct ShortcutSettingsRow: View {
+    let title: String
+    let chordDisplay: String?
+    let recording: Bool
+    let promptText: String
+    let emptyText: String
+    let helpText: String
+    let clearHelpText: String
+    let accessibilitySuffix: String
+    let onBegin: () -> Void
+    let onClear: () -> Void
+    @State private var hovering = false
+
+    var body: some View {
+        let showClear = chordDisplay != nil && (hovering || recording)
+        LabeledContent(title) {
+            HStack(spacing: 6) {
+                ShortcutRecorderButton(
+                    title: title,
+                    chordDisplay: chordDisplay,
+                    recording: recording,
+                    promptText: promptText,
+                    emptyText: emptyText,
+                    helpText: helpText,
+                    accessibilitySuffix: accessibilitySuffix,
+                    action: onBegin
+                )
+                Button(action: onClear) {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.borderless)
+                .help(clearHelpText)
+                .accessibilityLabel(clearHelpText)
+                .disabled(!showClear)
+                .opacity(showClear ? 1 : 0)
+            }
+        }
+        .onHover { hovering = $0 }
     }
 }
 

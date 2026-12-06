@@ -34,26 +34,28 @@ struct TranslationWorkspaceView: View {
                 .font(.system(size: 13, weight: .bold))
             HStack {
                 Spacer(minLength: 0)
+                utilityCapsule
             }
             .padding(.leading, Design.Layout.trafficLightsClearance)
+            .padding(.trailing, 12)
         }
-        .frame(height: Design.Layout.compactTitlebarHeight)
+        .frame(height: Design.Layout.toolbarHeight)
         .frame(maxWidth: .infinity)
         .mac27BarBackground()
-        .overlay(alignment: .bottom) { Divider() }
     }
 
-    /// Middle control band: unified macOS 27 32pt capsules separating source and translation bands.
+    /// Middle control band: left language switcher, centered 5-engine icon capsule, right Translate CTA.
     private var controlBand: some View {
         VStack(spacing: 0) {
             Divider()
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    languagePairCapsule
-                    translateActionButton
-                    Spacer(minLength: 4)
+                ZStack {
+                    HStack {
+                        languagePairCapsule
+                        Spacer(minLength: 8)
+                        translateActionButton
+                    }
                     engineIcons
-                    utilityCapsule
                 }
                 VStack(spacing: 6) {
                     HStack(spacing: 6) {
@@ -61,11 +63,7 @@ struct TranslationWorkspaceView: View {
                         Spacer(minLength: 4)
                         translateActionButton
                     }
-                    HStack(spacing: 6) {
-                        engineIcons
-                        Spacer(minLength: 4)
-                        utilityCapsule
-                    }
+                    engineIcons
                 }
             }
             .padding(.horizontal, 12)
@@ -85,6 +83,10 @@ struct TranslationWorkspaceView: View {
                 disabled: flow.source == "auto"
             ) {
                 flow.swapLanguages()
+                if !flow.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                   flow.phase != .recognizing {
+                    controller.startSubmission()
+                }
             }
             languageMenu("译文语言", selection: $flow.target, includeAuto: false)
         }
@@ -136,8 +138,6 @@ struct TranslationWorkspaceView: View {
                 if input, !flow.input.isEmpty {
                     Text(String(format: L("%d 字符"), flow.input.count))
                         .font(.caption.monospacedDigit()).foregroundStyle(.tertiary)
-                } else if !input {
-                    StatusPill(text: L(Self.engineTitle(controller.selectedEngine)), tint: .accentColor)
                 }
             }
 
@@ -193,14 +193,16 @@ struct TranslationWorkspaceView: View {
                 if !input, flow.active != nil || flow.phase == .recognizing {
                     Button(L("取消")) { controller.cancel() }.controlSize(.small)
                 }
-                WorkspaceIconButton(
-                    symbol: "xmark.circle",
-                    label: input ? "清空输入" : "清空译文",
-                    size: 26,
-                    iconSize: 12,
-                    disabled: text.isEmpty
-                ) {
-                    if input { flow.input = "" } else { controller.clearOutput() }
+                if input {
+                    WorkspaceIconButton(
+                        symbol: "xmark.circle",
+                        label: "清空输入",
+                        size: 26,
+                        iconSize: 12,
+                        disabled: text.isEmpty
+                    ) {
+                        flow.input = ""
+                    }
                 }
             }
         }
@@ -208,6 +210,7 @@ struct TranslationWorkspaceView: View {
         .padding(.top, 12)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
+        .background(!input ? (usesGlass ? Color.primary.opacity(0.025) : Design.SolidSurface.bandTint(for: colorScheme)) : .clear)
     }
 
     /// The menu label is the selected language only, so each control is as narrow as its current value.

@@ -18,7 +18,34 @@
 | 文档 | 内容 |
 | --- | --- |
 | [架构与模块](development/architecture.md) | 代码结构、模块职责、共享边界与本地测试命令 |
-| [原生界面与设计规范](development/design.md) | SwiftUI / AppKit 原生交互、Liquid Glass 材质与无障碍规范 |
-| [交互原型](prototype/index.html) | 1:1 展示当前 6 大功能界面的可交互 HTML 原型 |
 | [数据与隐私](development/privacy.md) | 本机离线处理、外部请求边界、本机加密凭据与系统权限 |
 | [构建、打包与发布](development/packaging.md) | 源码构建、签名公证、双通道 CI、本地交付与自动更新 |
+
+## 设计规范与交互原型（Stitch 统一维护）
+
+Traylet 的原生设计规范与全部页面视觉原型统一维护在 Stitch 中（已移除本地 HTML 原型与独立规范文件，确保单一事实源）：
+
+- **Stitch 项目名称**：`Traylet macOS Prototype`
+- **项目资源路径**：`projects/14170263427367915595`
+- **浏览器访问地址**：<https://stitch.withgoogle.com/projects/14170263427367915595>
+- **设计系统资产**：`Traylet macOS Liquid Glass`（`assets/2528778490629004259`）
+
+### 原型页面位置与 Screen ID 索引
+
+| 编号 | 页面名称 | Screen ID | 画布坐标 (`x, y`) |
+| --- | --- | --- | --- |
+| — | 设计系统 (`Traylet macOS Liquid Glass`) | `assets/2528778490629004259` | `(-1160, 0)` |
+| 01 | 菜单栏与桌面入口 (Menu Bar & Desktop Entry) | `f10b6443ddf3418ead24bd4a4f52374a` | `(0, 0)` |
+| 02 | 区域截图与标注编辑器 (Region Capture & Annotation Editor) | `f484bb39871c48e4acad0d632d3d05a8` | `(1480, 0)` |
+| 03 | 滚动长截图与实时采集 HUD (Scrolling Long Capture & Live HUD) | `ab53566516c046d7aed5f2c33dced85f` | `(2960, 0)` |
+| 04 | 文字与截图翻译窗口 (Translation Workspace) | `5b18883b43f543899048b81f3371f31f` | `(4600, 0)` |
+| 05 | 独立 OCR 识别窗口 (Standalone OCR Workspace) | `9bda121a2ba04a64860aef28fa336199` | `(6080, 0)` |
+| 06 | 剪贴板历史浮窗与伴随详情弹窗 (Clipboard History & Companion Detail Popup) | `a69b62d5e51c447f96fc61c122a15280` | `(7560, 0)` |
+| 07 | 剪贴板图片网格与伴随详情 (Clipboard Image Grid & Detail Popup) | `3ddf1049b2694e4ea4e2529358ded2de` | `(9040, 0)` |
+| 08 | 系统设置 — 通用 (Settings — General) | `5796defd6d79413a91c129c9d2485d2f` | `(0, 1224)` |
+| 09 | 系统设置 — 快捷键 (Settings — Shortcuts) | `73f770acd5984298a5ffab3cc548ef2b` | `(1480, 1224)` |
+| 10 | 系统设置 — OCR (Settings — OCR) | `2432bc96a53a4267b56c6276e2a78227` | `(2960, 1224)` |
+| 11 | 系统设置 — 翻译与引擎配置 (Settings — Translation Engines) | `f86d4cd4a289425893e1c972ad988ddf` | `(4600, 1224)` |
+| 12 | 系统设置 — 剪贴板 (Settings — Clipboard) | `297a80b8321141b6b4593b2939a7f214` | `(6080, 1224)` |
+| 13 | 系统设置 — 权限 (Settings — Permissions) | `a260a94d629e48c99158b66ee9ca577c` | `(7560, 1224)` |
+| 14 | 系统设置 — 关于 (Settings — About) | `be69ba859c604933892c11faa0104edd` | `(9040, 1224)` |

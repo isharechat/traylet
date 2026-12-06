@@ -90,9 +90,7 @@ import TrayletCore
             source: MemoryClipboardSource(),
             writer: MemoryClipboardWriter(),
             presentWindow: { _ in },
-            dismissWindow: { _ in },
-            presentPreviewWindow: { _ in },
-            dismissPreviewWindow: { _ in }
+            dismissWindow: { _ in }
         )
         await feature.start(poll: false)
         feature.present()
@@ -104,73 +102,35 @@ import TrayletCore
         await feature.shutdownAndWait()
     }
 
-    @Test func imagePreviewLifecycleOpensClosesAndTracksDeletionAndDismissal() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traylet-clipboard-preview-\(UUID())")
+    @Test func companionDetailTracksSelectionAndResignKeyBehaviorWithoutStandaloneLightbox() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traylet-clipboard-companion-\(UUID())")
         defer { try? FileManager.default.removeItem(at: directory) }
         _ = NSApplication.shared
 
-        var mainDismissals = 0
-        var previewPresentations = 0
-        var previewDismissals = 0
         let source = MemoryClipboardSource()
         let feature = ClipboardFeature(
             directory: directory,
             source: source,
             writer: MemoryClipboardWriter(),
             presentWindow: { _ in },
-            dismissWindow: { _ in mainDismissals += 1 },
-            presentPreviewWindow: { _ in previewPresentations += 1 },
-            dismissPreviewWindow: { _ in previewDismissals += 1 }
+            dismissWindow: { _ in }
         )
         await feature.start(poll: false)
 
-        source.value = .init(generation: 1, items: [.text("plain text entry")], application: "com.example.Notes")
-        await feature.controller.refresh()
         var imageContent = ClipboardContent(representations: ["public.png": try makePNG(width: 120, height: 90)])
         imageContent.representations[ClipboardContent.textType] = Data("caption".utf8)
-        source.value = .init(generation: 2, items: [imageContent], application: "com.example.Canvas")
+        source.value = .init(generation: 1, items: [imageContent], application: "com.example.Safari")
         await feature.controller.refresh()
 
-        let textID = try #require(feature.controller.entries.first { $0.imageData == nil }?.id)
-        let imageID = try #require(feature.controller.entries.first { $0.imageData != nil }?.id)
-
-        // Non-image entries never open the image preview.
-        feature.openImagePreview(textID)
-        #expect(!feature.isImagePreviewOpen)
-        #expect(previewPresentations == 0)
-
-        // Image entry opens preview and blocks resign-key dismissal while open.
-        feature.openImagePreview(imageID)
-        #expect(feature.isImagePreviewOpen)
-        #expect(feature.previewedImageEntryID == imageID)
-        #expect(feature.imagePreviewPanelForTesting != nil)
-        #expect(previewPresentations == 1)
-        #expect(!feature.canDismissOnResignKey())
-
-        // Closing preview closes only the preview, not the main clipboard window.
-        feature.closeImagePreview()
-        #expect(!feature.isImagePreviewOpen)
-        #expect(feature.previewedImageEntryID == nil)
-        #expect(previewDismissals == 1)
-        #expect(mainDismissals == 0)
+        let entryID = try #require(feature.controller.entries.first?.id)
+        feature.controller.selectedID = entryID
+        feature.present()
+        #expect(feature.isDetailPanelBuilt)
+        #expect(feature.showsDetail)
         #expect(feature.canDismissOnResignKey())
 
-        // Deleting the previewed entry automatically closes the preview.
-        feature.openImagePreview(imageID)
-        #expect(feature.isImagePreviewOpen)
-        await feature.controller.delete(imageID)
-        try await Task.sleep(for: .milliseconds(30))
-        #expect(!feature.isImagePreviewOpen)
-
-        // Dismissing the clipboard window also closes an open preview.
-        source.value = .init(generation: 3, items: [imageContent], application: "com.example.Canvas")
-        await feature.controller.refresh()
-        let secondImageID = try #require(feature.controller.entries.first { $0.imageData != nil }?.id)
-        feature.openImagePreview(secondImageID)
-        #expect(feature.isImagePreviewOpen)
         feature.dismiss()
-        #expect(!feature.isImagePreviewOpen)
-
+        #expect(!feature.showsDetail || feature.detailPanelForTesting?.isVisible != true)
         await feature.shutdownAndWait()
     }
 
@@ -189,36 +149,7 @@ import TrayletCore
         let minZoom = ClipboardImageZoom.scale(ClipboardImageZoom.minScale)
         #expect(minZoom.zoomOut() == .scale(ClipboardImageZoom.minScale))
         #expect(ClipboardImageZoom.scale(1.0).displayPercentage() == 100)
-    }
 
-    @Test func previewWindowSizesToNaturalDimensionsAndClampsPanOffsets() {
-        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
-        // Normal Retina screenshot (800x600 px @ 2x -> 400x300 pt) displays at 1:1 natural size + chrome.
-        let natural = ClipboardFeature.preferredPreviewSize(
-            forPixelSize: CGSize(width: 800, height: 600),
-            backingScale: 2.0,
-            screenVisibleFrame: screen
-        )
-        #expect(natural == NSSize(width: 424, height: 402))
-
-        // Tiny icon clamps safely to minimum window size so controls remain usable.
-        let tiny = ClipboardFeature.preferredPreviewSize(
-            forPixelSize: CGSize(width: 100, height: 80),
-            backingScale: 2.0,
-            screenVisibleFrame: screen
-        )
-        #expect(tiny == NSSize(width: 360, height: 260))
-
-        // Oversized image scales down proportionally within screen budget while preserving aspect ratio.
-        let oversized = ClipboardFeature.preferredPreviewSize(
-            forPixelSize: CGSize(width: 6000, height: 3000),
-            backingScale: 1.0,
-            screenVisibleFrame: screen
-        )
-        #expect(oversized.width <= floor(screen.width * 0.88))
-        #expect(oversized.height <= floor(screen.height * 0.86))
-
-        // Zoomed-in image can pan across its full overflow plus 16pt breathing room.
         let pannedIn = ClipboardImageZoom.clampedPanOffset(
             proposed: CGSize(width: 500, height: -400),
             imageSize: CGSize(width: 1000, height: 800),
@@ -226,7 +157,6 @@ import TrayletCore
         )
         #expect(pannedIn == CGSize(width: 216, height: -216))
 
-        // Zoomed-out image can still be dragged cleanly within the viewport bounds without leaving screen.
         let pannedOut = ClipboardImageZoom.clampedPanOffset(
             proposed: CGSize(width: 300, height: -300),
             imageSize: CGSize(width: 200, height: 150),
@@ -250,9 +180,7 @@ import TrayletCore
             source: source,
             writer: MemoryClipboardWriter(),
             presentWindow: { _ in },
-            dismissWindow: { _ in clipboardDismissals += 1 },
-            presentPreviewWindow: { _ in },
-            dismissPreviewWindow: { _ in }
+            dismissWindow: { _ in clipboardDismissals += 1 }
         )
         let client = RecordingTranslationAI()
         let translationConfig = TranslationConfiguration(client: client)
@@ -324,9 +252,7 @@ import TrayletCore
             source: source,
             writer: MemoryClipboardWriter(),
             presentWindow: { _ in },
-            dismissWindow: { _ in clipboardDismissals += 1 },
-            presentPreviewWindow: { _ in },
-            dismissPreviewWindow: { _ in }
+            dismissWindow: { _ in clipboardDismissals += 1 }
         )
         feature.openURL = { url in
             openedURLs.append(url)
@@ -386,9 +312,7 @@ import TrayletCore
             writer: MemoryClipboardWriter(),
             imageEditing: ClipboardImageEditing(prepare: { _ in prepared }),
             presentWindow: { _ in },
-            dismissWindow: { _ in clipboardDismissals += 1 },
-            presentPreviewWindow: { _ in },
-            dismissPreviewWindow: { _ in }
+            dismissWindow: { _ in clipboardDismissals += 1 }
         )
 
         let translationConfig = TranslationConfiguration(client: RecordingTranslationAI())

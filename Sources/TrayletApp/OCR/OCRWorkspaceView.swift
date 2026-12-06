@@ -205,7 +205,15 @@ struct OCRWorkspaceView: View {
             zoomModeButton(title: "1:1", active: hasImage && isActual, disabled: !hasImage, help: L("实际大小") + " ⌘1") {
                 controller.zoom = .scale(1.0)
             }
-            zoomModeButton(title: L("适应"), active: hasImage && isFit, disabled: !hasImage, help: L("适应") + " ⌘0") {
+            WorkspaceIconButton(
+                symbol: "arrow.up.left.and.arrow.down.right",
+                label: "适应",
+                help: L("适应") + " ⌘0",
+                tint: hasImage && isFit ? Color.accentColor : Color.secondary,
+                size: 24,
+                iconSize: 11.5,
+                disabled: !hasImage
+            ) {
                 controller.zoom = .fit
             }
         }
@@ -329,7 +337,6 @@ struct OCRWorkspaceView: View {
                 Text(L("识别结果"))
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                StatusPill(text: L(controller.selectedEngine.title), tint: .accentColor)
                 if controller.phase == .recognizing {
                     ProgressView().controlSize(.mini)
                     Text(L(controller.selectedEngine == .vision ? "正在本机识别文字…" : "正在通过 AI 识别…"))
@@ -384,24 +391,12 @@ struct OCRWorkspaceView: View {
                 ) {
                     controller.toggleSpeaking()
                 }
-                CopyIconButton(label: "复制", disabled: controller.text.isEmpty) {
-                    controller.copyText()
-                }
                 WorkspaceIconButton(
                     symbol: "text.alignleft",
                     label: "合并换行",
                     disabled: controller.text.isEmpty
                 ) {
                     controller.applyMergeLineBreaks()
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            HStack(spacing: 8) {
-                if controller.phase == .recognizing {
-                    Button(L("取消")) { controller.cancel() }
-                        .controlSize(.small)
                 }
                 WorkspaceIconButton(
                     symbol: "xmark.circle",
@@ -410,15 +405,44 @@ struct OCRWorkspaceView: View {
                 ) {
                     controller.clear()
                 }
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 8) {
+                if controller.phase == .recognizing {
+                    WorkspaceIconButton(symbol: "stop.circle", label: "取消") {
+                        controller.cancel()
+                    }
+                }
 
                 let canTranslate = !controller.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && controller.phase != .recognizing
-                PrimaryActionCapsuleButton(title: "去翻译", height: Design.iconButton, horizontalPadding: 14, disabled: !canTranslate) {
+                WorkspaceIconButton(
+                    symbol: "translate",
+                    label: "去翻译",
+                    help: "去翻译",
+                    size: 30,
+                    iconSize: 13.5,
+                    disabled: !canTranslate
+                ) {
                     controller.sendToTranslation()
+                }
+                .background(Color.primary.opacity(0.06), in: Circle())
+
+                CopyIconButton(
+                    label: "复制",
+                    help: L("复制") + " ⌘⇧C",
+                    size: 30,
+                    iconSize: 13.5,
+                    prominent: true,
+                    disabled: controller.text.isEmpty
+                ) {
+                    controller.copyText()
                 }
             }
         }
         .padding(.horizontal, 16)
-        .frame(height: 48)
+        .frame(height: 44)
     }
 
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {

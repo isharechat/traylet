@@ -17,5 +17,7 @@ import Testing
         #expect(actions[6].keyEquivalent == "v" && actions[6].keyEquivalentModifierMask == [.control, .option, .shift])
         #expect(actions[7].keyEquivalent == "," && actions[8].keyEquivalent == "q")
         #expect(menu.items.filter(\.isSeparatorItem).count == 4)
+        let sepIndices = menu.items.enumerated().compactMap { $0.element.isSeparatorItem ? $0.offset : nil }
+        #expect(sepIndices == [3, 6, 8, 10])
     }
 }

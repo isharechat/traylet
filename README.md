@@ -139,8 +139,7 @@ Traylet 严格遵循 macOS 原生权限机制，不修改 TCC 记录、不绕过
 | | [剪贴板历史](docs/guide/clipboard.md) | 记录生命周期、搜索筛选与本机归档 |
 | | [系统权限说明](docs/guide/permissions.md) | 权限用途与更新后重新授权说明 |
 | **开发文档** | [架构与模块](docs/development/architecture.md) | 源码结构、模块职责与本地测试命令 |
-| | [原生界面与设计规范](docs/development/design.md) | SwiftUI / AppKit 原生交互与材质规范 |
-| | [交互原型](docs/prototype/index.html) | 1:1 展示当前功能页面与样式的可交互原型 |
+| | [Stitch 原型与设计规范](docs/README.md#设计规范与交互原型stitch-统一维护) | 统一维护于 Stitch（`Traylet macOS Prototype` / `projects/14170263427367915595`）的全部 14 页原型与设计系统索引 |
 | | [数据与隐私](docs/development/privacy.md) | 本机离线处理、外部请求边界与凭据存储 |
 | | [构建、打包与发布](docs/development/packaging.md) | 签名、公证、双通道 CI 与本地交付 |
 

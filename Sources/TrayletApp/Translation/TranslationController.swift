@@ -83,9 +83,10 @@ import TrayletCore
         }
         let count = max(1, configuration.visibleEngines.count)
         let engines = CGFloat(count) * Design.iconButton + CGFloat(count - 1) * 6 + 8
-        let labels = languageWidth(flow.source) + languageWidth(flow.target) + textWidth("翻译") + 32
-        let controls = Design.iconButton * 3 + engines + 56 + 16
-        let width = ceil(max(CGFloat(468 + 34 * count), labels + controls + Design.Space.m * 2 + 12))
+        let left = languageWidth(flow.source) + Design.iconButton + languageWidth(flow.target) + 16
+        let right = textWidth("翻译") + 32
+        let centered = engines + max(left, right) * 2 + Design.Space.m * 2 + 24
+        let width = ceil(max(CGFloat(468 + 34 * count), centered))
         panel.minSize = NSSize(width: width, height: 460)
         if panel.contentLayoutRect.width < width { panel.setContentSize(NSSize(width: width, height: panel.contentLayoutRect.height)) }
     }

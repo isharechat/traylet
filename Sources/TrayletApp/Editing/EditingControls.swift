@@ -100,6 +100,9 @@ struct EditingToolbar: View {
     private var floatButton: some View {
         EditingIconButton(symbol: "macwindow", label: L("悬浮"), help: L("悬浮到屏幕最上层 ⌘F"), action: float)
     }
+    private var ocrButton: some View {
+        EditingIconButton(symbol: "text.viewfinder", label: L("OCR 识别"), help: L("OCR 识别"), action: triggerOCR)
+    }
     private var copyButton: some View {
         EditingIconButton(symbol: "doc.on.doc", label: L("复制"), help: L("复制截图 ⌘C"), prominent: true, action: copy)
     }
@@ -164,11 +167,12 @@ struct EditingToolbar: View {
 
         ToolbarDivider()
 
-        // Zone 3: Float visible directly; Translate / OCR / Save folded into More menu
+        // Zone 3: Float and OCR exposed directly as pure icons; Translate / Save PNG folded into More menu
         HStack(spacing: 2) {
             floatButton
+            ocrButton
             EditingBorderlessMenu(help: L("更多操作"), accessibilityLabel: L("更多操作")) {
-                exportActionMenuItems
+                exportActionMenuItems(includeOCR: false)
                 Divider()
                 viewActionsWithStatus
             } label: {
@@ -178,10 +182,10 @@ struct EditingToolbar: View {
 
         ToolbarDivider()
 
-        // Zone 4: Icon-only Copy CTA + Close
+        // Zone 4: Close separated before far-right prominent icon-only Copy CTA
         HStack(spacing: 4) {
-            copyButton
             closeButton
+            copyButton
         }
     }
 
@@ -201,7 +205,7 @@ struct EditingToolbar: View {
         EditingBorderlessMenu(help: L("更多操作"), accessibilityLabel: isZoomed ? L("视图缩放") : L("更多操作"), value: zoomStatus) {
             viewActionsWithStatus
             Divider()
-            exportActionMenuItems
+            exportActionMenuItems()
         } label: {
             if isZoomed {
                 ZoomPillLabel(zoomStatus: zoomStatus)
@@ -213,8 +217,8 @@ struct EditingToolbar: View {
         ToolbarDivider()
 
         floatButton
-        copyButton
         closeButton
+        copyButton
     }
 
     @ViewBuilder private var ultraNarrowToolbarContent: some View {
@@ -229,7 +233,7 @@ struct EditingToolbar: View {
             Divider()
             viewActionsWithStatus
             Divider()
-            exportActionMenuItems
+            exportActionMenuItems()
             Button { float() } label: { Label(L("悬浮"), systemImage: "macwindow") }
             Button { cancel() } label: { Label(L("关闭"), systemImage: "xmark") }
         } label: {
@@ -243,9 +247,11 @@ struct EditingToolbar: View {
         copyButton
     }
 
-    @ViewBuilder private var exportActionMenuItems: some View {
+    @ViewBuilder private func exportActionMenuItems(includeOCR: Bool = true) -> some View {
         Button { triggerTranslate() } label: { Label(L("翻译截图"), systemImage: "translate") }
-        Button { triggerOCR() } label: { Label(L("OCR 识别"), systemImage: "text.viewfinder") }
+        if includeOCR {
+            Button { triggerOCR() } label: { Label(L("OCR 识别"), systemImage: "text.viewfinder") }
+        }
         Button { save() } label: { Label(L("保存 PNG") + "  ⌘S", systemImage: "square.and.arrow.down") }
     }
 

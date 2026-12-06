@@ -82,6 +82,7 @@ struct Mac27GlassCapsule<Content: View>: View {
 struct Mac27ToolbarBar<Content: View>: View {
     var leadingPadding: CGFloat = 16
     var trailingPadding: CGFloat = 14
+    var showDivider: Bool = false
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -92,7 +93,7 @@ struct Mac27ToolbarBar<Content: View>: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .mac27BarBackground()
             .overlay(alignment: .bottom) {
-                Divider()
+                if showDivider { Divider() }
             }
     }
 }
@@ -299,32 +300,58 @@ struct HiddenShortcut: View {
 /// Copy button that briefly confirms with a green checkmark after copying.
 struct CopyIconButton: View {
     let label: String
+    var help: String? = nil
     var size: CGFloat = Design.iconButton
     var iconSize: CGFloat = 13
+    var prominent = false
     var disabled = false
     let action: () -> Void
     @State private var copied = false
     @State private var resetTask: Task<Void, Never>?
 
     var body: some View {
-        WorkspaceIconButton(
-            symbol: copied ? "checkmark" : "doc.on.doc",
-            label: label,
-            tint: copied ? .green : nil,
-            size: size,
-            iconSize: iconSize,
-            disabled: disabled
-        ) {
-            action()
-            resetTask?.cancel()
-            withAnimation(Design.Animation.snappy) { copied = true }
-            resetTask = Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(1200))
-                guard !Task.isCancelled else { return }
-                withAnimation(Design.Animation.snappy) { copied = false }
+        if prominent {
+            Button {
+                triggerCopy()
+            } label: {
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                    .font(.system(size: iconSize, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(copied ? AnyShapeStyle(Color.green.gradient) : AnyShapeStyle(Color.accentColor.gradient), in: Circle())
+                    .shadow(color: (copied ? Color.green : Color.accentColor).opacity(disabled ? 0 : 0.28), radius: 4, y: 1)
+                    .contentShape(Circle())
             }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled ? 0.4 : 1)
+            .help(L(help ?? label))
+            .accessibilityLabel(L(label))
+            .onDisappear { resetTask?.cancel() }
+        } else {
+            WorkspaceIconButton(
+                symbol: copied ? "checkmark" : "doc.on.doc",
+                label: label,
+                help: help,
+                tint: copied ? .green : nil,
+                size: size,
+                iconSize: iconSize,
+                disabled: disabled,
+                action: triggerCopy
+            )
+            .onDisappear { resetTask?.cancel() }
         }
-        .onDisappear { resetTask?.cancel() }
+    }
+
+    private func triggerCopy() {
+        action()
+        resetTask?.cancel()
+        withAnimation(Design.Animation.snappy) { copied = true }
+        resetTask = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1200))
+            guard !Task.isCancelled else { return }
+            withAnimation(Design.Animation.snappy) { copied = false }
+        }
     }
 }
 

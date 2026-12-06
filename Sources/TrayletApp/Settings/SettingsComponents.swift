@@ -49,6 +49,8 @@ struct EngineConfigureButton: View {
 struct EngineDefaultControl: View {
     let isDefault: Bool
     let title: String
+    var revealOnHover: Bool = false
+    var rowHovering: Bool = true
     let onSelect: () -> Void
     @State private var hovering = false
 
@@ -56,6 +58,7 @@ struct EngineDefaultControl: View {
         if isDefault {
             StatusPill(text: L("默认"), tint: .secondary)
         } else {
+            let visible = !revealOnHover || rowHovering
             Button(action: onSelect) {
                 Text(L("设为默认"))
                     .font(.caption.weight(.medium))
@@ -66,10 +69,27 @@ struct EngineDefaultControl: View {
             }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
+            .opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .animation(Design.Animation.snappy, value: visible)
             .help(L("设为默认"))
             .accessibilityLabel(L("设为默认") + " " + title)
         }
     }
+}
+
+/// Returns true when an OpenAI-compatible provider has enough configuration to make requests.
+func isAIConfigurationReady(provider: TranslationAIProvider, endpoint: String, credential: String) -> Bool {
+    let trimmedCred = credential.trimmingCharacters(in: .whitespacesAndNewlines)
+    let trimmedEndpoint = endpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+    if provider == .openAI {
+        return !trimmedCred.isEmpty
+    }
+    guard !trimmedEndpoint.isEmpty else { return false }
+    return !trimmedCred.isEmpty
+        || trimmedEndpoint.contains("127.0.0.1")
+        || trimmedEndpoint.contains("localhost")
+        || trimmedEndpoint.contains("::1")
 }
 
 /// Unified model text field + dropdown popover picker for AI engines.
@@ -80,6 +100,8 @@ struct AIModelComboField: View {
     var focused: FocusState<Bool>.Binding
     let identifier: String
     let onCommit: () -> Void
+    var isFetchingModels: Bool = false
+    var onRefreshModels: (() -> Void)? = nil
 
     var body: some View {
         LabeledContent(L("模型")) {
@@ -89,6 +111,27 @@ struct AIModelComboField: View {
                     .multilineTextAlignment(.leading)
                     .onSubmit(onCommit)
                     .padding(.horizontal, 8).frame(maxWidth: .infinity)
+                if let onRefreshModels {
+                    Divider().frame(height: 16)
+                    Button(action: onRefreshModels) {
+                        Group {
+                            if isFetchingModels {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 10, weight: .semibold))
+                            }
+                        }
+                        .foregroundStyle(Color.secondary)
+                        .frame(width: 26, height: 24)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isFetchingModels)
+                    .help(L("获取模型"))
+                    .accessibilityLabel(L("获取模型"))
+                    .accessibilityIdentifier("\(identifier).refresh")
+                }
                 Divider().frame(height: 16)
                 Button { onCommit(); showsPicker.toggle() } label: {
                     Image(systemName: "chevron.down")
@@ -227,37 +270,50 @@ struct AIProviderConfigFields<Config: AIProviderConfiguring>: View {
             showsPicker: $showsModelPicker,
             focused: modelFieldFocused,
             identifier: "\(identifierPrefix).model-list",
-            onCommit: onCommit
+            onCommit: onCommit,
+            isFetchingModels: configuration.isRunning(.models),
+            onRefreshModels: {
+                onCommit()
+                modelFieldFocused.wrappedValue = true
+                configuration.runSettingsAction(.models)
+            }
         )
         .onChange(of: configuration.models) { _, next in showsModelPicker = !next.isEmpty }
         .onChange(of: configuration.feedback(for: .models)) { _, feedback in
             if case .success? = feedback, !configuration.models.isEmpty { showsModelPicker = true }
         }
-        SecureField(L("API Key"), text: $credential, prompt: Text(L("本机加密保存")))
+        SecureField(L("API Key"), text: $credential, prompt: Text(verbatim: "••••••••"))
             .onSubmit(onCommit)
     }
 }
 
-/// Shared Fetch Models + Test Connection action row for OpenAI-compatible AI settings.
+/// Shared action row for OpenAI-compatible AI settings (optional cross-reuse + test connection).
 struct AIConfigActionRow<Config: AIProviderConfiguring>: View {
     @ObservedObject var configuration: Config
     let identifierPrefix: String
     let onCommit: () -> Void
     let onFocusModel: () -> Void
+    var reuseTitle: String? = nil
+    var reuseDisabled: Bool = false
+    var onReuse: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 8) {
+            if let reuseTitle, let onReuse {
+                Button(L(reuseTitle)) {
+                    onCommit()
+                    onReuse()
+                }
+                .buttonStyle(.link)
+                .controlSize(.small)
+                .disabled(reuseDisabled)
+            }
             Spacer()
-            AISettingsActionButton(
-                isRunning: configuration.isRunning(.models), feedback: configuration.feedback(for: .models),
-                isBusy: configuration.isBusy, idle: "获取模型", running: "获取中…", success: "获取成功", failure: "获取失败",
-                help: "向当前服务地址请求模型列表，不发送原文、截图或剪贴板。", identifier: "\(identifierPrefix).fetch-models"
-            ) { onCommit(); onFocusModel(); configuration.runSettingsAction(.models) }
             AISettingsActionButton(
                 isRunning: configuration.isRunning(.connection), feedback: configuration.feedback(for: .connection),
                 isBusy: configuration.isBusy, idle: "测试连接", running: "测试中…", success: "连接成功", failure: "连接失败",
                 help: "请求当前服务的模型列表，不发送原文、截图或剪贴板。", identifier: "\(identifierPrefix).test-connection"
-            ) { onCommit(); configuration.runSettingsAction(.connection) }
+            ) { onCommit(); _ = onFocusModel; configuration.runSettingsAction(.connection) }
         }
     }
 }

@@ -26,8 +26,6 @@ import UniformTypeIdentifiers
     private var imageObservations: Set<AnyCancellable> = []
     private let presentWindow: (NSPanel) -> Void
     private let dismissWindow: (NSPanel) -> Void
-    private let presentPreviewWindow: (NSPanel) -> Void
-    private let dismissPreviewWindow: (NSPanel) -> Void
     private weak var searchField: NSTextField?
     private var wantsSearchFocus = false
     private var panel: NSPanel?
@@ -35,16 +33,12 @@ import UniformTypeIdentifiers
     private var detailPanel: NSPanel?
     private var detailBacking: GlassWindowBacking?
     private var detailHosting: NSHostingView<AnyView>?
-    private var imagePreviewPanel: NSPanel?
-    private var imagePreviewBacking: GlassWindowBacking?
-    private var imagePreviewHosting: NSHostingView<AnyView>?
     private var observations: [NSObjectProtocol] = []
     private var globalClickMonitor: Any?
     private var localClickMonitor: Any?
     var hasOutsideClickMonitorsForTesting: Bool { globalClickMonitor != nil && localClickMonitor != nil }
     private var syncingPanelSize = false
     @Published private(set) var isWindowFocused = false
-    @Published private(set) var previewedImageEntryID: UUID?
     private(set) var renderedDetailID: UUID?
     private let preferences: Task<Void, Never>
     private var pendingMutations: [UUID: Task<Void, Never>] = [:]
@@ -53,15 +47,12 @@ import UniformTypeIdentifiers
     init(directory: URL, source: (any ClipboardSource)? = nil, writer: (any ClipboardWriting)? = nil, archive: (any ClipboardArchiving)? = nil, clock: @escaping () -> Date = Date.init,
          imageEditing: ClipboardImageEditing = ClipboardImageEditing(), autoStart: Bool = false,
          presentWindow: @escaping (NSPanel) -> Void = { FloatingWindow.presentPanel($0) },
-         dismissWindow: @escaping (NSPanel) -> Void = { $0.orderOut(nil) },
-         presentPreviewWindow: @escaping (NSPanel) -> Void = { FloatingWindow.presentPanel($0) },
-         dismissPreviewWindow: @escaping (NSPanel) -> Void = { $0.orderOut(nil) }) {
+         dismissWindow: @escaping (NSPanel) -> Void = { $0.orderOut(nil) }) {
         let controller = ClipboardController(source: source ?? ClipboardNativeSource(), writer: writer ?? ClipboardNativeWriter(), archive: archive ?? ClipboardArchive(directory: directory), clock: clock)
         self.controller = controller
         self.imageEditing = imageEditing
         self.storageDirectory = directory
         self.presentWindow = presentWindow; self.dismissWindow = dismissWindow
-        self.presentPreviewWindow = presentPreviewWindow; self.dismissPreviewWindow = dismissPreviewWindow
         preferences = Task { await controller.loadPreferences() }
         controller.$query.removeDuplicates().dropFirst().sink { [weak imageEditing] _ in imageEditing?.cancel() }.store(in: &imageObservations)
         controller.$favoritesOnly.removeDuplicates().dropFirst().sink { [weak imageEditing] _ in imageEditing?.cancel() }.store(in: &imageObservations)
@@ -74,11 +65,7 @@ import UniformTypeIdentifiers
         controller.$entries.sink { [weak self, weak imageEditing] entries in
             imageEditing?.validate(entries: entries)
             Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.syncDetailPanel()
-                guard let previewID = self.previewedImageEntryID,
-                      !self.controller.entries.contains(where: { $0.id == previewID }) else { return }
-                self.closeImagePreview(restoreListFocus: false)
+                self?.syncDetailPanel()
             }
         }.store(in: &imageObservations)
         // The application records for the whole run with no user on/off or pause; it passes autoStart to begin collecting here.
@@ -106,51 +93,16 @@ import UniformTypeIdentifiers
         defer { dismissing = false }
         removeOutsideClickMonitors()
         imageEditing.cancel()
-        closeImagePreview(restoreListFocus: false)
         hideDetailPanel()
         isWindowFocused = false
         if let panel { dismissWindow(panel) }
         controller.kindFilter = .all
     }
-    var isImagePreviewOpen: Bool { previewedImageEntryID != nil }
-    var imagePreviewPanelForTesting: NSPanel? { imagePreviewPanel }
     func dismissTopmost() {
-        if isImagePreviewOpen { closeImagePreview() } else { dismiss() }
+        dismiss()
     }
     func canDismissOnResignKey() -> Bool {
-        !isImagePreviewOpen && !(detailPanel?.isKeyWindow == true)
-    }
-    func openImagePreview(_ id: UUID) {
-        guard !shuttingDown,
-              let entry = controller.filteredEntries.first(where: { $0.id == id }),
-              let data = entry.imageData else { return }
-        controller.selectedID = id
-        previewedImageEntryID = id
-        ensureImagePreviewPanel()
-        guard let preview = imagePreviewPanel else { return }
-        let targetSize = Self.preferredPreviewSize(for: data, relativeTo: panel)
-        preview.setContentSize(targetSize)
-        Self.centerPreviewPanel(preview, relativeTo: panel)
-        imagePreviewHosting?.rootView = AnyView(ClipboardImagePreviewView(feature: self, entry: entry).id(entry.id))
-        imagePreviewHosting?.layoutSubtreeIfNeeded()
-        refreshTitle()
-        presentPreviewWindow(preview)
-        refreshWindowFocus()
-    }
-    func openSelectedImagePreview() {
-        guard let entry = controller.selectedEntry, entry.imageData != nil else { return }
-        openImagePreview(entry.id)
-    }
-    func closeImagePreview(restoreListFocus: Bool = true) {
-        let wasOpen = previewedImageEntryID != nil || imagePreviewPanel?.isVisible == true
-        previewedImageEntryID = nil
-        if let imagePreviewPanel {
-            dismissPreviewWindow(imagePreviewPanel)
-        }
-        if wasOpen && restoreListFocus, let panel, panel.isVisible {
-            presentWindow(panel)
-        }
-        refreshWindowFocus()
+        !(detailPanel?.isKeyWindow == true)
     }
     /// Explicit image action, separate from Return/double-click's original-format copy.
     @discardableResult func editImage(_ id: UUID, itemIndex: Int) -> Task<Void, Never>? {
@@ -250,7 +202,7 @@ import UniformTypeIdentifiers
             ) { [weak self] in self?.dismiss() })
             observe(NSApplication.didResignActiveNotification) { [weak self] in
                 guard let self, !self.shuttingDown,
-                      self.panel?.isVisible == true || self.imagePreviewPanel?.isVisible == true,
+                      self.panel?.isVisible == true,
                       !self.hasBlockingSheetOrModal else { return }
                 self.dismiss()
             }
@@ -361,91 +313,7 @@ import UniformTypeIdentifiers
     private func hideDetailPanel() {
         detailPanel?.orderOut(nil)
     }
-    private func ensureImagePreviewPanel() {
-        guard imagePreviewPanel == nil else { return }
-        let window = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 720, height: 540),
-            styleMask: [.titled, .closable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = L("图片预览")
-        window.minSize = NSSize(width: 360, height: 260)
-        window.hidesOnDeactivate = false
-        window.isReleasedWhenClosed = false
-        let hosting = GlassWindowBacking.hostingView(AnyView(EmptyView()), fullBleed: true)
-        imagePreviewBacking = GlassWindowBacking(window: window, content: hosting, fullBleedTitlebar: true)
-        hosting.layoutSubtreeIfNeeded()
-        imagePreviewHosting = hosting
-        imagePreviewPanel = window
-        observeFocus(of: window)
-        observe(NSWindow.willCloseNotification, object: window) { [weak self] in
-            guard let self, !self.shuttingDown else { return }
-            self.handleImagePreviewWillClose()
-        }
-        observeCompanionResignKey(of: window, requireMainVisible: false)
-    }
-    private func handleImagePreviewWillClose() {
-        let wasOpen = previewedImageEntryID != nil
-        previewedImageEntryID = nil
-        if wasOpen, let panel, panel.isVisible {
-            presentWindow(panel)
-        }
-        refreshWindowFocus()
-    }
-    private static func preferredPreviewSize(for data: Data, relativeTo panel: NSPanel?) -> NSSize {
-        let screen = panel?.screen ?? NSScreen.main
-        let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
-        let scale = screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        guard let pixelSize = ClipboardEntry.imagePixelSize(for: data), pixelSize.width > 0, pixelSize.height > 0 else {
-            return NSSize(width: 720, height: 540)
-        }
-        return preferredPreviewSize(forPixelSize: pixelSize, backingScale: scale, screenVisibleFrame: visible)
-    }
-    static func preferredPreviewSize(
-        forPixelSize pixelSize: CGSize,
-        backingScale: CGFloat,
-        screenVisibleFrame: NSRect
-    ) -> NSSize {
-        guard pixelSize.width > 0, pixelSize.height > 0 else {
-            return NSSize(width: 720, height: 540)
-        }
-        let scale = backingScale.isFinite && backingScale >= 1.0 ? backingScale : 2.0
-        let naturalWidth = pixelSize.width / scale
-        let naturalHeight = pixelSize.height / scale
-        let chromeHeight: CGFloat = 78
-        let chromePadding: CGFloat = 24
-        let maxWindowWidth = max(360, floor(screenVisibleFrame.width * 0.88))
-        let maxWindowHeight = max(260, floor(screenVisibleFrame.height * 0.86))
-        let availableImageWidth = max(1, maxWindowWidth - chromePadding)
-        let availableImageHeight = max(1, maxWindowHeight - chromeHeight - chromePadding)
-        let imageWidth: CGFloat
-        let imageHeight: CGFloat
-        if naturalWidth <= availableImageWidth && naturalHeight <= availableImageHeight {
-            imageWidth = naturalWidth
-            imageHeight = naturalHeight
-        } else {
-            let ratio = min(availableImageWidth / naturalWidth, availableImageHeight / naturalHeight)
-            imageWidth = floor(naturalWidth * ratio)
-            imageHeight = floor(naturalHeight * ratio)
-        }
-        let width = min(maxWindowWidth, max(360, ceil(imageWidth + chromePadding)))
-        let height = min(maxWindowHeight, max(260, ceil(imageHeight + chromeHeight + chromePadding)))
-        return NSSize(width: width, height: height)
-    }
-    private static func centerPreviewPanel(_ preview: NSPanel, relativeTo panel: NSPanel?) {
-        guard let visible = (panel?.screen ?? NSScreen.main)?.visibleFrame else {
-            preview.center()
-            return
-        }
-        let size = preview.frame.size
-        let origin = NSPoint(
-            x: visible.midX - size.width / 2,
-            y: visible.midY - size.height / 2
-        )
-        preview.setFrameOrigin(origin)
-    }
-    private var allPanels: [NSPanel] { [panel, detailPanel, imagePreviewPanel].compactMap { $0 } }
+    private var allPanels: [NSPanel] { [panel, detailPanel].compactMap { $0 } }
     private var hasBlockingSheetOrModal: Bool { allPanels.contains { $0.attachedSheet != nil } || NSApp.modalWindow != nil }
     private func refreshWindowFocus() {
         isWindowFocused = allPanels.contains(where: \.isKeyWindow)
@@ -497,7 +365,6 @@ import UniformTypeIdentifiers
     func refreshTitle() {
         panel?.title = L("剪贴板")
         detailPanel?.title = L("剪贴板详情")
-        imagePreviewPanel?.title = L("图片预览")
     }
     private func observe(_ name: Notification.Name, object: Any? = nil, perform: @escaping @MainActor () -> Void) {
         observations.append(NotificationCenter.default.addObserver(forName: name, object: object, queue: .main) { _ in
@@ -565,7 +432,7 @@ import UniformTypeIdentifiers
     }
     private func beginShutdown() {
         shuttingDown = true; removeOutsideClickMonitors(); imageEditing.cancel(); controller.stop()
-        imagePreviewPanel?.close(); detailPanel?.close(); panel?.close()
+        detailPanel?.close(); panel?.close()
     }
     func shutdown() { beginShutdown(); Task { await awaitPendingMutations(); await controller.shutdown() } }
     func shutdownAndWait() async {
@@ -616,10 +483,6 @@ extension ClipboardKindFilter {
             HiddenShortcut("c", modifiers: [.command, .shift]) {
                 if let entry = controller.selectedEntry { controller.copy(entry.id) }
             }
-            HiddenShortcut("y", modifiers: .command) {
-                if feature.isImagePreviewOpen { feature.closeImagePreview() }
-                else { feature.openSelectedImagePreview() }
-            }
         }
         .onChange(of: localization.languageCode) { _, _ in feature.refreshTitle() }
         .alert(L("删除所有收藏？"), isPresented: $confirmDeleteFavorites) {
@@ -659,16 +522,6 @@ extension ClipboardKindFilter {
                             iconSize: 12
                         ) {
                             controller.favoritesOnly.toggle()
-                        }
-                        WorkspaceIconButton(
-                            symbol: controller.ignoringNextCopy ? "eye.slash.fill" : "eye",
-                            label: controller.ignoringNextCopy ? "取消忽略下一次复制" : "忽略下一次复制",
-                            tint: controller.ignoringNextCopy ? Color.orange : Color.primary,
-                            size: 24,
-                            iconSize: 12,
-                            disabled: !controller.enabled
-                        ) {
-                            controller.setIgnoringNextCopy(!controller.ignoringNextCopy)
                         }
                         Menu {
                             Toggle(L("忽略下一次复制"), isOn: Binding(get: { controller.ignoringNextCopy }, set: controller.setIgnoringNextCopy))
@@ -729,11 +582,6 @@ extension ClipboardKindFilter {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onKeyPress(.space) {
-                guard controller.selectedEntry?.imageData != nil else { return .ignored }
-                feature.openSelectedImagePreview()
-                return .handled
-            }
             .overlay { emptyStateOverlay }
 
             Divider()
@@ -744,7 +592,7 @@ extension ClipboardKindFilter {
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 14)
-            .frame(height: 34)
+            .frame(height: 40)
         }
     }
 
@@ -815,7 +663,6 @@ extension ClipboardKindFilter {
             relativeTime: ClipboardThumbnails.relativeTime(from: entry.capturedAt),
             onSelect: { controller.selectedID = entry.id },
             onCopyAndClose: { feature.copyAndClose(entry.id) },
-            onPreview: { feature.openImagePreview(entry.id) },
             onToggleFavorite: { feature.runMutation { await controller.toggleFavorite(entry.id) } },
             onCopy: { controller.copy(entry.id) }
         ) {
@@ -830,9 +677,6 @@ extension ClipboardKindFilter {
         .onMove { offsets, destination in feature.queueFavoriteMove(from: offsets, to: destination) }
     }
     @ViewBuilder private func entryHeadMenuActions(_ entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
-        if entry.imageData != nil {
-            Button(L("预览图片")) { feature.openImagePreview(entry.id) }
-        }
         if display.kind == .text, !display.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             Button(L("翻译")) { feature.translateText(entry.id) }
         }
@@ -873,7 +717,6 @@ extension ClipboardKindFilter {
                 } else {
                     Image(systemName: "clipboard").font(.system(size: 24)).foregroundStyle(.tertiary)
                     Text(L("剪贴板历史为空")).font(.callout.weight(.medium)).foregroundStyle(.secondary)
-                    Text(L("复制文字或图片后会自动出现在这里")).font(.caption).foregroundStyle(.tertiary)
                 }
             }
             .padding()
@@ -894,8 +737,7 @@ extension ClipboardKindFilter {
             display: display,
             line: line,
             onCopy: { controller.copy(entry.id) },
-            onToggleFavorite: { feature.runMutation { await controller.toggleFavorite(entry.id) } },
-            onPreview: entry.imageData != nil ? { feature.openImagePreview(entry.id) } : nil
+            onToggleFavorite: { feature.runMutation { await controller.toggleFavorite(entry.id) } }
         )
         .tag(entry.id)
         .listRowSeparator(.hidden)
@@ -972,12 +814,6 @@ extension ClipboardKindFilter {
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.controlActiveState, feature.isWindowFocused ? .key : .inactive)
         .onExitCommand { feature.dismissTopmost() }
-        .onKeyPress(.space) {
-            guard controller.selectedEntry?.imageData != nil else { return .ignored }
-            if feature.isImagePreviewOpen { feature.closeImagePreview() }
-            else { feature.openSelectedImagePreview() }
-            return .handled
-        }
     }
 
     private func metadataHeader(entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
@@ -1031,7 +867,7 @@ extension ClipboardKindFilter {
     @ViewBuilder private func content(entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 12) {
-                if entry.imageData != nil { ClipboardPreviewImage(entry: entry) { feature.openImagePreview(entry.id) } }
+                if entry.imageData != nil { ClipboardPreviewImage(entry: entry) }
                 if !display.text.isEmpty { ClipboardPreviewText(entryID: entry.id, text: display.text, singleLine: display.singleLine) }
             }
             .padding(16)
@@ -1075,17 +911,6 @@ extension ClipboardKindFilter {
                     }
                 }
                 if !imageIndices.isEmpty {
-                    if entry.imageData != nil {
-                        WorkspaceIconButton(
-                            symbol: "eye",
-                            label: "预览",
-                            help: "预览图片",
-                            size: 24,
-                            iconSize: 12
-                        ) {
-                            feature.openImagePreview(entry.id)
-                        }
-                    }
                     ClipboardImageActionButtons(
                         feature: feature,
                         entryID: entry.id,
@@ -1100,7 +925,7 @@ extension ClipboardKindFilter {
             }
         }
         .padding(.horizontal, 14)
-        .frame(height: 44)
+        .frame(height: 40)
     }
 }
 
@@ -1141,10 +966,26 @@ private struct ClipboardDetailCopyButton: View {
     @ObservedObject private var localization = Localization.shared
     @ObservedObject private var controller: ClipboardController
     @State private var exclusions = ""
+    @State private var confirmClearRegularHistory = false
     init(feature: ClipboardFeature) { self.feature = feature; controller = feature.controller }
+    private var totalStoredBytes: Int64 {
+        controller.entries.reduce(0) { $0 + Int64($1.byteCount) }
+    }
+    private func displayName(for bundleID: String) -> String {
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),
+           let bundle = Bundle(url: appURL) {
+            if let display = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String, !display.isEmpty {
+                return display
+            }
+            if let name = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String, !name.isEmpty {
+                return name
+            }
+        }
+        return bundleID
+    }
     var body: some View {
         Form {
-            Section {
+            Section(L("历史保留")) {
                 LabeledContent(L("最大数量")) {
                     ClipboardLimitField("最大数量", unit: "条", value: setting(\.maximumCount), range: 1...1000)
                 }
@@ -1173,7 +1014,24 @@ private struct ClipboardDetailCopyButton: View {
                             NSWorkspace.shared.activateFileViewerSelecting([feature.storageDirectory])
                         }
                         .controlSize(.small)
+                        .fixedSize()
                     }
+                }
+                HStack(spacing: 8) {
+                    let sizeString = ByteCountFormatter.string(fromByteCount: totalStoredBytes, countStyle: .file)
+                    Text(String(format: L("%d 条 · %@"), controller.entries.count, sizeString))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Button(L("清理普通历史")) {
+                        confirmClearRegularHistory = true
+                    }
+                    .controlSize(.small)
+                    .fixedSize()
+                    .disabled(controller.entries.allSatisfy(\.favorite))
+                }
+                if let message = controller.message {
+                    Text(L(message)).font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section(L("排除应用")) {
@@ -1181,9 +1039,10 @@ private struct ClipboardDetailCopyButton: View {
                 if !excluded.isEmpty {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 6)], alignment: .leading, spacing: 6) {
                         ForEach(excluded, id: \.self) { bundleID in
+                            let appName = displayName(for: bundleID)
                             HStack(spacing: 4) {
-                                Text(bundleID)
-                                    .font(.caption.monospaced())
+                                Text(appName)
+                                    .font(.caption.weight(.medium))
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Button {
@@ -1195,8 +1054,9 @@ private struct ClipboardDetailCopyButton: View {
                                 }
                                 .buttonStyle(.plain)
                                 .help(L("移除"))
-                                .accessibilityLabel(L("移除") + " " + bundleID)
+                                .accessibilityLabel(L("移除") + " " + appName)
                             }
+                            .help(bundleID)
                             .padding(.horizontal, 8).padding(.vertical, 4)
                             .background(Color(nsColor: .quaternarySystemFill), in: Capsule())
                         }
@@ -1204,22 +1064,24 @@ private struct ClipboardDetailCopyButton: View {
                     .padding(.vertical, 2)
                 }
                 HStack(spacing: 6) {
-                    TextField(L("排除应用"), text: $exclusions, prompt: Text(L("输入 Bundle ID"))).labelsHidden()
-                        .onSubmit { addExclusions() }
-                    Button(L("添加")) { addExclusions() }
-                        .disabled(exclusions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Button(L("选择应用…")) { chooseExcludedApplication() }
-                }
-            }
-            Section {
-                HStack {
-                    if let message = controller.message { Text(L(message)).foregroundStyle(.secondary) }
-                    Spacer()
-                    Button(L("打开剪贴板")) { feature.present() }
+                        .fixedSize()
+                    TextField(L("排除应用"), text: $exclusions, prompt: Text(L("Bundle ID"))).labelsHidden()
+                        .onSubmit { addExclusions() }
+                    Button { addExclusions() } label: {
+                        Image(systemName: "plus")
+                    }
+                    .disabled(exclusions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .help(L("添加"))
+                    .accessibilityLabel(L("添加"))
                 }
             }
         }
         .formStyle(.grouped)
+        .alert(L("清理普通历史？"), isPresented: $confirmClearRegularHistory) {
+            Button(L("取消"), role: .cancel) {}
+            Button(L("清理"), role: .destructive) { feature.runMutation { await controller.clear() } }
+        } message: { Text(L("将清空非收藏的历史；收藏保留在本机。不修改当前系统剪贴板。")) }
     }
     private func setting<Value>(_ key: WritableKeyPath<ClipboardSettings, Value>) -> Binding<Value> {
         Binding(get: { controller.settings[keyPath: key] }, set: { value in update { $0[keyPath: key] = value } })
@@ -1300,7 +1162,6 @@ private struct ClipboardHistoryRow: View {
     let line: String
     let onCopy: () -> Void
     let onToggleFavorite: () -> Void
-    var onPreview: (() -> Void)? = nil
     @State private var hovering = false
 
     var body: some View {
@@ -1315,19 +1176,21 @@ private struct ClipboardHistoryRow: View {
                 ClipboardEntryHoverActions(
                     favorite: entry.favorite,
                     favoriteOffTint: .secondary,
-                    onPreview: onPreview,
                     onToggleFavorite: onToggleFavorite,
                     onCopy: onCopy
                 )
-            } else if entry.favorite {
-                Image(systemName: "star.fill")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.yellow)
-                    .accessibilityLabel(L("已收藏"))
             } else {
-                Text(ClipboardThumbnails.relativeTime(from: entry.capturedAt))
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                HStack(spacing: 4) {
+                    if entry.favorite {
+                        Image(systemName: "star.fill")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.yellow)
+                            .accessibilityLabel(L("已收藏"))
+                    }
+                    Text(ClipboardThumbnails.relativeTime(from: entry.capturedAt))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
             }
         }
         .padding(.vertical, 2)
@@ -1355,9 +1218,7 @@ private struct ClipboardRowLeading: View {
 /// The preview decodes a screen-sized thumbnail off the main thread instead of the full image on every render.
 private struct ClipboardPreviewImage: View {
     let entry: ClipboardEntry
-    let onPreview: () -> Void
     @State private var image: NSImage?
-    @State private var hovering = false
     var body: some View {
         Group {
             if let image {
@@ -1376,23 +1237,6 @@ private struct ClipboardPreviewImage: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: Design.Radius.control))
         .overlay(RoundedRectangle(cornerRadius: Design.Radius.control).strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.5))
-        .overlay(alignment: .bottomTrailing) {
-            if image != nil && hovering {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.primary)
-                    .padding(6)
-                    .background(.regularMaterial, in: Circle())
-                    .overlay(Circle().strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.5))
-                    .padding(8)
-            }
-        }
-        .contentShape(RoundedRectangle(cornerRadius: Design.Radius.control))
-        .onHover { hovering = $0 }
-        .onTapGesture(perform: onPreview)
-        .help(L("点击查看大图"))
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(L("预览图片"))
         .task(id: entry.id) {
             image = nil
             guard let data = entry.imageData else { return }
