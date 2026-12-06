@@ -38,7 +38,7 @@ Traylet 的原生设计规范与全部页面视觉原型统一维护在 Stitch �
 | 01 | 菜单栏与桌面入口 (Menu Bar & Desktop Entry) | `f10b6443ddf3418ead24bd4a4f52374a` | `(0, 0)` |
 | 02 | 区域截图与标注编辑器 (Region Capture & Annotation Editor) | `f484bb39871c48e4acad0d632d3d05a8` | `(1480, 0)` |
 | 03 | 滚动长截图与实时采集 HUD (Scrolling Long Capture & Live HUD) | `ab53566516c046d7aed5f2c33dced85f` | `(2960, 0)` |
-| 04 | 文字与截图翻译窗口 (Translation Workspace) | `5b18883b43f543899048b81f3371f31f` | `(4600, 0)` |
+| 04 | 文字与截图翻译窗口 (Translation Workspace) | `2693a035584d40ec8624444ecea6a318` | `(4600, 0)` |
 | 05 | 独立 OCR 识别窗口 (Standalone OCR Workspace) | `9bda121a2ba04a64860aef28fa336199` | `(6080, 0)` |
 | 06 | 剪贴板历史浮窗与伴随详情弹窗 (Clipboard History & Companion Detail Popup) | `a69b62d5e51c447f96fc61c122a15280` | `(7560, 0)` |
 | 07 | 剪贴板图片网格与伴随详情 (Clipboard Image Grid & Detail Popup) | `3ddf1049b2694e4ea4e2529358ded2de` | `(9040, 0)` |
@@ -46,6 +46,6 @@ Traylet 的原生设计规范与全部页面视觉原型统一维护在 Stitch �
 | 09 | 系统设置 — 快捷键 (Settings — Shortcuts) | `73f770acd5984298a5ffab3cc548ef2b` | `(1480, 1224)` |
 | 10 | 系统设置 — OCR (Settings — OCR) | `2432bc96a53a4267b56c6276e2a78227` | `(2960, 1224)` |
 | 11 | 系统设置 — 翻译与引擎配置 (Settings — Translation Engines) | `f86d4cd4a289425893e1c972ad988ddf` | `(4600, 1224)` |
-| 12 | 系统设置 — 剪贴板 (Settings — Clipboard) | `297a80b8321141b6b4593b2939a7f214` | `(6080, 1224)` |
+| 12 | 系统设置 — 剪贴板 (Settings — Clipboard) | `7ce4bd392a0f47579cad58806c1b42cf` | `(6080, 1224)` |
 | 13 | 系统设置 — 权限 (Settings — Permissions) | `a260a94d629e48c99158b66ee9ca577c` | `(7560, 1224)` |
 | 14 | 系统设置 — 关于 (Settings — About) | `be69ba859c604933892c11faa0104edd` | `(9040, 1224)` |

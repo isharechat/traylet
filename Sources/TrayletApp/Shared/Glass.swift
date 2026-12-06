@@ -249,18 +249,70 @@ struct PrimaryActionCapsuleButton: View {
     var horizontalPadding: CGFloat = 15
     var disabled = false
     let action: () -> Void
+    @ObservedObject private var appearance = AppearanceState.shared
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    @State private var hovering = false
+
+    private var usesGlass: Bool { appearance.glassActive && !reduceTransparency && contrast != .increased }
+
+    private var labelColor: Color {
+        guard disabled else { return .white }
+        if contrast == .increased {
+            return Color.primary.opacity(0.78)
+        }
+        return Color.primary.opacity(colorScheme == .dark ? 0.58 : 0.56)
+    }
+
+    private var disabledFill: Color {
+        usesGlass
+            ? Color.primary.opacity(colorScheme == .dark ? 0.10 : 0.065)
+            : Design.SolidSurface.capsuleFill(for: colorScheme)
+    }
+
+    private var disabledStroke: Color {
+        usesGlass
+            ? Color(nsColor: .separatorColor).opacity(contrast == .increased ? 0.85 : (colorScheme == .dark ? 0.5 : 0.45))
+            : Design.SolidSurface.capsuleStroke(for: colorScheme, highContrast: contrast == .increased)
+    }
 
     var body: some View {
         Button(action: action) {
-            Text(L(title)).font(.callout.weight(.semibold)).foregroundStyle(.white).lineLimit(1).fixedSize()
-                .padding(.horizontal, horizontalPadding).frame(height: height)
-                .background(Color.accentColor.gradient, in: Capsule())
-                .shadow(color: Color.accentColor.opacity(disabled ? 0 : 0.25), radius: 4, y: 1)
+            Text(L(title))
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(labelColor)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, horizontalPadding)
+                .frame(height: height)
+                .background {
+                    if disabled {
+                        Capsule().fill(disabledFill)
+                    } else {
+                        Capsule()
+                            .fill(Color.accentColor.gradient)
+                            .overlay {
+                                if hovering {
+                                    Capsule().fill(Color.white.opacity(0.10))
+                                }
+                            }
+                    }
+                }
+                .overlay {
+                    if disabled {
+                        Capsule().strokeBorder(disabledStroke, lineWidth: contrast == .increased ? 1 : 0.75)
+                    }
+                }
+                .shadow(color: Color.accentColor.opacity(disabled ? 0 : (hovering ? 0.34 : 0.25)), radius: 4, y: 1)
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .keyboardShortcut(.return, modifiers: .command)
         .disabled(disabled)
-        .opacity(disabled ? 0.4 : 1)
+        .onHover { hovering = $0 }
+        .animation(reduceMotion ? nil : Design.Animation.snappy, value: disabled)
         .help(L(title) + " ⌘↩")
     }
 }

@@ -137,13 +137,6 @@ import SwiftUI
                         .buttonStyle(.plain)
                         .font(.callout)
                 }
-            } else if navigation.current == .clipboard {
-                Mac27GlassCapsule(spacing: 4, horizontalPadding: 10) {
-                    Button(text("打开剪贴板", "Open Clipboard")) { clipboard.present() }
-                        .buttonStyle(.plain)
-                        .font(.callout)
-                        .fixedSize()
-                }
             }
         }
     }
