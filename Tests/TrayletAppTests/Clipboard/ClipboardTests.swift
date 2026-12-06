@@ -178,6 +178,11 @@ import Testing
         #expect(feature.isWindowFocused)
         let mainPanel = try #require(feature.mainPanelForTesting)
         #expect(mainPanel.styleMask.contains(.fullSizeContentView))
+        #expect(!mainPanel.styleMask.contains(.closable))
+        #expect(mainPanel.standardWindowButton(.closeButton)?.isHidden == true)
+        #expect(mainPanel.standardWindowButton(.miniaturizeButton)?.isHidden == true)
+        #expect(mainPanel.standardWindowButton(.zoomButton)?.isHidden == true)
+        #expect(mainPanel.isMovableByWindowBackground)
         #expect(mainPanel.titleVisibility == .hidden)
         #expect(mainPanel.titlebarAppearsTransparent)
         #expect(mainPanel.titlebarSeparatorStyle == .none)
@@ -196,6 +201,52 @@ import Testing
         #expect(dismissals == 1)
         #expect(!feature.isWindowFocused)
         await feature.shutdownAndWait()
+    }
+
+    @Test func outsideClickDismissesFloatingPanelsWhileInsideAndPopupClicksKeepOpen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traylet-clipboard-outside-click-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = NSApplication.shared
+        var dismissals = 0
+        let source = MemoryClipboardSource()
+        let feature = ClipboardFeature(directory: directory, source: source, writer: MemoryClipboardWriter(),
+                                       presentWindow: { _ in }, dismissWindow: { _ in dismissals += 1 })
+        await feature.start(poll: false)
+        source.value = .init(generation: 1, items: [.text("outside click sample")], application: "test.app")
+        await feature.controller.refresh()
+        feature.controller.selectedID = try #require(feature.controller.entries.first?.id)
+        feature.present()
+        try await Task.sleep(for: .milliseconds(20))
+
+        let mainPanel = try #require(feature.mainPanelForTesting)
+        let detailPanel = try #require(feature.detailPanelForTesting)
+        #expect(feature.hasOutsideClickMonitorsForTesting)
+        #expect(!feature.handleOutsideClick(at: mainPanel.frame.origin, targetWindow: mainPanel, requireVisible: false))
+        #expect(dismissals == 0)
+        #expect(!feature.handleOutsideClick(at: detailPanel.frame.origin, targetWindow: detailPanel, requireVisible: false))
+        #expect(dismissals == 0)
+
+        let popupWindow = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 120, height: 80), styleMask: [.borderless], backing: .buffered, defer: false)
+        popupWindow.isReleasedWhenClosed = false
+        popupWindow.level = .popUpMenu
+        #expect(!feature.handleOutsideClick(at: .zero, targetWindow: popupWindow, requireVisible: false))
+        #expect(dismissals == 0)
+        popupWindow.close()
+
+        let otherWindow = NSWindow(contentRect: NSRect(x: -500, y: -500, width: 200, height: 150), styleMask: [.titled], backing: .buffered, defer: false)
+        otherWindow.isReleasedWhenClosed = false
+        #expect(feature.handleOutsideClick(at: NSPoint(x: -500, y: -500), targetWindow: otherWindow, requireVisible: false))
+        #expect(dismissals == 1)
+        #expect(!feature.hasOutsideClickMonitorsForTesting)
+        otherWindow.close()
+
+        feature.present()
+        #expect(feature.hasOutsideClickMonitorsForTesting)
+        #expect(feature.handleOutsideClick(at: NSPoint(x: -500, y: -500), targetWindow: nil, requireVisible: false))
+        #expect(dismissals == 2)
+
+        await feature.shutdownAndWait()
+        #expect(!feature.hasOutsideClickMonitorsForTesting)
     }
 
     @Test func detailPanelMatchesListWindowSizeInitiallyAndOnResize() async throws {

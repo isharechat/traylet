@@ -63,12 +63,27 @@ import Combine
     }
     private var visibleEntriesCache: [ClipboardEntry]?
     var filteredEntries: [ClipboardEntry] {
-        guard favoritesOnly || kindFilter != .all || !query.isEmpty else { return entries }
         if let visibleEntriesCache { return visibleEntriesCache }
-        let visible = entries.filter {
-            (!favoritesOnly || $0.favorite)
-            && kindFilter.matches(display($0).kind)
-            && (query.isEmpty || display($0).text.localizedCaseInsensitiveContains(query) || $0.application.localizedCaseInsensitiveContains(query))
+        let visible: [ClipboardEntry]
+        if favoritesOnly {
+            visible = entries.filter {
+                $0.favorite
+                && kindFilter.matches(display($0).kind)
+                && (query.isEmpty || display($0).text.localizedCaseInsensitiveContains(query) || $0.application.localizedCaseInsensitiveContains(query))
+            }
+        } else {
+            visible = entries.enumerated()
+                .filter { _, entry in
+                    kindFilter.matches(display(entry).kind)
+                    && (query.isEmpty || display(entry).text.localizedCaseInsensitiveContains(query) || entry.application.localizedCaseInsensitiveContains(query))
+                }
+                .sorted { lhs, rhs in
+                    if lhs.element.capturedAt != rhs.element.capturedAt {
+                        return lhs.element.capturedAt > rhs.element.capturedAt
+                    }
+                    return lhs.offset < rhs.offset
+                }
+                .map(\.element)
         }
         visibleEntriesCache = visible
         return visible

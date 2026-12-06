@@ -3,7 +3,7 @@ import Testing
 @testable import TrayletApp
 
 @Suite("Clipboard Favorite Ordering") @MainActor struct ClipboardFavoriteOrderingTests {
-    @Test func favoritesStayAheadOfRecentHistoryInTheOrderTheyWerePinned() async throws {
+    @Test func allListStaysChronologicalWhileFavoritesOnlyKeepsPinnedOrder() async throws {
         let source = MemoryClipboardSource(), clock = ClipboardTestClock()
         let store = ClipboardController(source: source, writer: MemoryClipboardWriter(), clock: { clock.now })
         await store.enable()
@@ -15,7 +15,7 @@ import Testing
         let first = try #require(store.entries.first { $0.plainText == "first pin" }?.id)
         let second = try #require(store.entries.first { $0.plainText == "second pin" }?.id)
         await store.toggleFavorite(first); await store.toggleFavorite(second)
-        #expect(store.filteredEntries.map(\.plainText) == ["first pin", "second pin", "ordinary"])
+        #expect(store.filteredEntries.map(\.plainText) == ["ordinary", "second pin", "first pin"])
         store.favoritesOnly = true
         #expect(store.filteredEntries.map(\.id) == [first, second])
         await store.shutdown()
@@ -36,7 +36,9 @@ import Testing
         let store = ClipboardController(source: source, writer: MemoryClipboardWriter(), archive: ClipboardArchive(directory: directory), clock: { now })
         #expect(!store.enabled && store.entries.isEmpty && source.reads == 0)
         await store.enable()
-        #expect(store.filteredEntries == [first, second, ordinary])
+        #expect(store.filteredEntries == [ordinary, second, first])
+        store.favoritesOnly = true
+        #expect(store.filteredEntries == [first, second])
         #expect(source.reads == 0)
         await store.shutdown()
     }
@@ -90,9 +92,12 @@ import Testing
         clock.now.addTimeInterval(1)
         source.value = .init(generation: 4, items: [.text("ordinary")], application: "synthetic.app")
         await store.refresh()
-        #expect(store.filteredEntries.map(\.plainText) == ["alpha", "beta", "ordinary"])
+        #expect(store.filteredEntries.map(\.plainText) == ["ordinary", "beta", "alpha"])
+        store.favoritesOnly = true
+        #expect(store.filteredEntries.map(\.plainText) == ["alpha", "beta"])
+        store.favoritesOnly = false
         await store.toggleFavorite(beta.id)
-        #expect(store.filteredEntries.map(\.plainText) == ["alpha", "ordinary", "beta"])
+        #expect(store.filteredEntries.map(\.plainText) == ["ordinary", "beta", "alpha"])
         await store.clear()
         #expect(store.filteredEntries.map(\.plainText) == ["alpha"])
         await store.shutdown()

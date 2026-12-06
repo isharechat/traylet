@@ -39,6 +39,9 @@ import UniformTypeIdentifiers
     private var imagePreviewBacking: GlassWindowBacking?
     private var imagePreviewHosting: NSHostingView<AnyView>?
     private var observations: [NSObjectProtocol] = []
+    private var globalClickMonitor: Any?
+    private var localClickMonitor: Any?
+    var hasOutsideClickMonitorsForTesting: Bool { globalClickMonitor != nil && localClickMonitor != nil }
     private var syncingPanelSize = false
     @Published private(set) var isWindowFocused = false
     @Published private(set) var previewedImageEntryID: UUID?
@@ -101,6 +104,7 @@ import UniformTypeIdentifiers
         guard !dismissing else { return }
         dismissing = true
         defer { dismissing = false }
+        removeOutsideClickMonitors()
         imageEditing.cancel()
         closeImagePreview(restoreListFocus: false)
         hideDetailPanel()
@@ -231,10 +235,14 @@ import UniformTypeIdentifiers
     func present() {
         wantsSearchFocus = true
         if panel == nil {
-            let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.windowWidth, height: Self.windowHeight), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.windowWidth, height: Self.windowHeight), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             window.title = L("剪贴板"); window.minSize = NSSize(width: Self.minimumWidth, height: Self.minimumHeight)
             window.isReleasedWhenClosed = false
             backing = GlassWindowBacking(window: window, content: GlassWindowBacking.hostingView(ClipboardFeatureView(feature: self), fullBleed: true), fullBleedTitlebar: true)
+            for button: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+                window.standardWindowButton(button)?.isHidden = true
+            }
+            window.isMovableByWindowBackground = true
             window.center(); panel = window
             observations.append(FloatingWindow.hideOnResignKey(
                 window,
@@ -279,6 +287,7 @@ import UniformTypeIdentifiers
             isWindowFocused = true
             focusSearchIfNeeded()
             syncDetailPanel()
+            installOutsideClickMonitors()
         }
     }
     var mainPanelForTesting: NSPanel? { panel }
@@ -512,8 +521,50 @@ import UniformTypeIdentifiers
             }
         })
     }
+    func shouldDismissForClick(at screenPoint: NSPoint, targetWindow: NSWindow?) -> Bool {
+        guard !shuttingDown, !hasBlockingSheetOrModal else { return false }
+        if let targetWindow {
+            if allPanels.contains(where: { $0 === targetWindow }) { return false }
+            if allPanels.contains(where: { targetWindow.parent === $0 || $0.childWindows?.contains(targetWindow) == true }) { return false }
+            if targetWindow.level.rawValue >= NSWindow.Level.popUpMenu.rawValue { return false }
+            let className = String(describing: type(of: targetWindow))
+            if className.contains("Popover") || className.contains("Menu") { return false }
+        }
+        let hitTolerance: CGFloat = 4
+        for candidate in allPanels where candidate.isVisible {
+            if candidate.frame.insetBy(dx: -hitTolerance, dy: -hitTolerance).contains(screenPoint) {
+                return false
+            }
+        }
+        return true
+    }
+    @discardableResult
+    func handleOutsideClick(at screenPoint: NSPoint, targetWindow: NSWindow? = nil, requireVisible: Bool = true) -> Bool {
+        if requireVisible, !allPanels.contains(where: \.isVisible) { return false }
+        guard shouldDismissForClick(at: screenPoint, targetWindow: targetWindow) else { return false }
+        dismiss()
+        return true
+    }
+    private func installOutsideClickMonitors() {
+        removeOutsideClickMonitors()
+        guard !shuttingDown else { return }
+        let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            self?.handleOutsideClick(at: NSEvent.mouseLocation, targetWindow: event.window)
+            return event
+        }
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+            MainActor.assumeIsolated {
+                _ = self?.handleOutsideClick(at: NSEvent.mouseLocation, targetWindow: nil)
+            }
+        }
+    }
+    private func removeOutsideClickMonitors() {
+        if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor); self.localClickMonitor = nil }
+        if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor); self.globalClickMonitor = nil }
+    }
     private func beginShutdown() {
-        shuttingDown = true; imageEditing.cancel(); controller.stop()
+        shuttingDown = true; removeOutsideClickMonitors(); imageEditing.cancel(); controller.stop()
         imagePreviewPanel?.close(); detailPanel?.close(); panel?.close()
     }
     func shutdown() { beginShutdown(); Task { await awaitPendingMutations(); await controller.shutdown() } }
@@ -587,78 +638,78 @@ extension ClipboardKindFilter {
 
     private var sidebarColumn: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                if imageEditing.isPreparing {
-                    ProgressView().controlSize(.mini).accessibilityLabel(L("正在准备图片…"))
-                    Button(L("取消")) { imageEditing.cancel() }.controlSize(.mini)
-                }
-                Spacer(minLength: 4)
-                Mac27GlassCapsule(spacing: 1, horizontalPadding: 3, height: 24) {
-                    WorkspaceIconButton(
-                        symbol: controller.favoritesOnly ? "star.fill" : "star",
-                        label: "仅收藏",
-                        tint: controller.favoritesOnly ? Color.orange : Color.primary,
-                        size: 20,
-                        iconSize: 11.5
-                    ) {
-                        controller.favoritesOnly.toggle()
-                    }
-                    WorkspaceIconButton(
-                        symbol: controller.ignoringNextCopy ? "eye.slash.fill" : "eye",
-                        label: controller.ignoringNextCopy ? "取消忽略下一次复制" : "忽略下一次复制",
-                        tint: controller.ignoringNextCopy ? Color.orange : Color.primary,
-                        size: 20,
-                        iconSize: 11.5,
-                        disabled: !controller.enabled
-                    ) {
-                        controller.setIgnoringNextCopy(!controller.ignoringNextCopy)
-                    }
-                    Menu {
-                        Toggle(L("忽略下一次复制"), isOn: Binding(get: { controller.ignoringNextCopy }, set: controller.setIgnoringNextCopy))
-                            .disabled(!controller.enabled)
-                        if controller.canRetryFavoritesLoading {
-                            Button(L("重试加载收藏")) { Task { await controller.retryFavoritesLoading() } }
-                        }
-                        if let entry = controller.selectedEntry {
-                            let display = controller.display(entry)
-                            entryHeadMenuActions(entry, display: display)
-                            if !display.text.isEmpty {
-                                Button(L("复制纯文本")) { controller.copy(entry.id, format: .plainText) }
-                            }
-                            entryTailMenuActions(entry)
-                        }
-                        Divider()
-                        Button(L("清空"), role: .destructive) { confirmClear = true }
-                        Button(L("删除所有收藏…"), role: .destructive) { confirmDeleteFavorites = true }.disabled(!controller.hasFavorites)
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.primary)
-                            .frame(width: 20, height: 20)
-                            .contentShape(Circle())
-                    }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L("更多")).accessibilityLabel(L("更多"))
-                }
-            }
-            .padding(.leading, Design.Layout.trafficLightsClearance)
-            .padding(.trailing, 9)
-            .padding(.top, 4)
-            .padding(.bottom, 6)
-
             VStack(spacing: 8) {
-                Mac27GlassCapsule(spacing: 6, horizontalPadding: 12) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(.secondary).accessibilityHidden(true)
-                    ClipboardSearchField(feature: feature)
-                    if !controller.query.isEmpty {
-                        Button { controller.query = "" } label: {
-                            Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                HStack(spacing: 8) {
+                    Mac27GlassCapsule(spacing: 6, horizontalPadding: 10, height: Design.Layout.capsuleHeight) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 12)).foregroundStyle(.secondary).accessibilityHidden(true)
+                        ClipboardSearchField(feature: feature)
+                        if !controller.query.isEmpty {
+                            Button { controller.query = "" } label: {
+                                Image(systemName: "xmark.circle.fill").foregroundStyle(.tertiary)
+                            }
+                            .buttonStyle(.plain).help(L("清除搜索")).accessibilityLabel(L("清除搜索"))
                         }
-                        .buttonStyle(.plain).help(L("清除搜索")).accessibilityLabel(L("清除搜索"))
+                    }
+                    Mac27GlassCapsule(spacing: 2, horizontalPadding: 4, height: Design.Layout.capsuleHeight) {
+                        WorkspaceIconButton(
+                            symbol: controller.favoritesOnly ? "star.fill" : "star",
+                            label: "仅收藏",
+                            tint: controller.favoritesOnly ? Color.orange : Color.primary,
+                            size: 24,
+                            iconSize: 12
+                        ) {
+                            controller.favoritesOnly.toggle()
+                        }
+                        WorkspaceIconButton(
+                            symbol: controller.ignoringNextCopy ? "eye.slash.fill" : "eye",
+                            label: controller.ignoringNextCopy ? "取消忽略下一次复制" : "忽略下一次复制",
+                            tint: controller.ignoringNextCopy ? Color.orange : Color.primary,
+                            size: 24,
+                            iconSize: 12,
+                            disabled: !controller.enabled
+                        ) {
+                            controller.setIgnoringNextCopy(!controller.ignoringNextCopy)
+                        }
+                        Menu {
+                            Toggle(L("忽略下一次复制"), isOn: Binding(get: { controller.ignoringNextCopy }, set: controller.setIgnoringNextCopy))
+                                .disabled(!controller.enabled)
+                            if controller.canRetryFavoritesLoading {
+                                Button(L("重试加载收藏")) { Task { await controller.retryFavoritesLoading() } }
+                            }
+                            if let entry = controller.selectedEntry {
+                                let display = controller.display(entry)
+                                entryHeadMenuActions(entry, display: display)
+                                if !display.text.isEmpty {
+                                    Button(L("复制纯文本")) { controller.copy(entry.id, format: .plainText) }
+                                }
+                                entryTailMenuActions(entry)
+                            }
+                            Divider()
+                            Button(L("清空"), role: .destructive) { confirmClear = true }
+                            Button(L("删除所有收藏…"), role: .destructive) { confirmDeleteFavorites = true }.disabled(!controller.hasFavorites)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 12))
+                                .foregroundStyle(.primary)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Circle())
+                        }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help(L("更多")).accessibilityLabel(L("更多"))
+                    }
+                    .fixedSize()
+                }
+                if imageEditing.isPreparing {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini).accessibilityLabel(L("正在准备图片…"))
+                        Text(L("正在准备图片…")).font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 4)
+                        Button(L("取消")) { imageEditing.cancel() }.controlSize(.mini)
                     }
                 }
                 categoryBar
             }
             .padding(.horizontal, 12)
+            .padding(.top, 12)
             .padding(.bottom, 10)
 
             Divider()
@@ -723,31 +774,14 @@ extension ClipboardKindFilter {
         .padding(3)
         .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 9))
     }
-    private func splitEntries() -> (favorites: [ClipboardEntry], recents: [ClipboardEntry]) {
-        let visible = controller.filteredEntries
-        let favPrefix = visible.prefix(while: \.favorite)
-        return (Array(favPrefix), Array(visible.dropFirst(favPrefix.count)))
-    }
-    /// Every row has the same base layout; image rows expand slightly to display a clear thumbnail.
+    /// Every row shares the same compact 34pt single-line layout; image previews live in the companion detail popup.
     private var historyList: some View {
-        let (favoriteEntries, recentEntries) = splitEntries()
         let moveLocked = !controller.query.isEmpty || controller.kindFilter != .all
         return List(selection: $controller.selectedID) {
-            if !favoriteEntries.isEmpty && !recentEntries.isEmpty {
-                Section {
-                    favoriteRows(favoriteEntries, moveLocked: moveLocked)
-                } header: {
-                    sectionHeader(title: L("收藏"), count: favoriteEntries.count)
-                }
-                Section {
-                    ForEach(recentEntries) { entry in historyRow(entry) }
-                } header: {
-                    sectionHeader(title: L("最近"), count: recentEntries.count)
-                }
-            } else if !favoriteEntries.isEmpty {
-                favoriteRows(favoriteEntries, moveLocked: moveLocked)
+            if controller.favoritesOnly {
+                favoriteRows(controller.filteredEntries, moveLocked: moveLocked)
             } else {
-                ForEach(recentEntries) { entry in historyRow(entry) }
+                ForEach(controller.filteredEntries) { entry in historyRow(entry) }
             }
         }
         .listStyle(.sidebar).scrollContentBackground(.hidden).environment(\.defaultMinListRowHeight, 34)
@@ -758,20 +792,10 @@ extension ClipboardKindFilter {
         } primaryAction: { ids in if let id = ids.first { feature.copyAndClose(id) } }
     }
     private var imageGrid: some View {
-        let (favoriteEntries, recentEntries) = splitEntries()
-        return ScrollViewReader { proxy in
+        ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !favoriteEntries.isEmpty && !recentEntries.isEmpty {
-                        sectionHeader(title: L("收藏"), count: favoriteEntries.count)
-                        imageGridSection(favoriteEntries)
-                        sectionHeader(title: L("最近"), count: recentEntries.count).padding(.top, 4)
-                        imageGridSection(recentEntries)
-                    } else {
-                        imageGridSection(controller.filteredEntries)
-                    }
-                }
-                .padding(10)
+                imageGridSection(controller.filteredEntries)
+                    .padding(10)
             }
             .onChange(of: controller.selectedID) { _, id in
                 guard let id else { return }
@@ -823,7 +847,7 @@ extension ClipboardKindFilter {
             imageItemActionMenu(title: "截图翻译", help: "截图翻译", indices: indices) { feature.recognizeImage(entry.id, itemIndex: $0) }
             imageItemActionMenu(title: "编辑图片", help: "编辑副本，保留历史原件", indices: indices) { feature.editImage(entry.id, itemIndex: $0) }
         }
-        if entry.favorite { favoriteMoveActions(entry) }
+        if entry.favorite && controller.favoritesOnly { favoriteMoveActions(entry) }
     }
     @ViewBuilder private func entryContextMenu(_ entry: ClipboardEntry) -> some View {
         let display = controller.display(entry)
@@ -855,18 +879,16 @@ extension ClipboardKindFilter {
             .padding()
         }
     }
-    private func sectionHeader(title: String, count: Int) -> some View {
-        HStack(spacing: 4) {
-            Text(title)
-            Text("· \(count)").monospacedDigit().foregroundStyle(.tertiary)
-        }
-        .font(.caption2.weight(.semibold))
-        .foregroundStyle(.secondary)
-        .padding(.vertical, 2)
-    }
     private func historyRow(_ entry: ClipboardEntry) -> some View {
         let display = controller.display(entry)
-        let line = display.line ?? L("图片")
+        let line: String
+        if let textLine = display.line {
+            line = textLine
+        } else if let pixelSize = display.imagePixelSize {
+            line = "\(L("图片")) · \(Int(pixelSize.width)) × \(Int(pixelSize.height)) px"
+        } else {
+            line = L("图片")
+        }
         return ClipboardHistoryRow(
             entry: entry,
             display: display,
@@ -1283,19 +1305,12 @@ private struct ClipboardHistoryRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            ClipboardRowLeading(entry: entry, kind: display.kind)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(line)
-                    .font(.callout)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if let pixelSize = display.imagePixelSize {
-                    Text("\(Int(pixelSize.width)) × \(Int(pixelSize.height)) px")
-                        .font(.caption2.monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            ClipboardRowLeading(kind: display.kind)
+            Text(line)
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: .infinity, alignment: .leading)
             if hovering {
                 ClipboardEntryHoverActions(
                     favorite: entry.favorite,
@@ -1316,41 +1331,24 @@ private struct ClipboardHistoryRow: View {
             }
         }
         .padding(.vertical, 2)
-        .frame(height: display.kind == .image ? 56 : 34)
+        .frame(height: 34)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }
 }
 
-/// Leading mark of a history row: a clear thumbnail for images, the kind symbol for everything else.
+/// Uniform leading icon badge for all entry kinds; image content is previewed in the companion detail popup.
 private struct ClipboardRowLeading: View {
-    let entry: ClipboardEntry
     let kind: ClipboardKind
-    @State private var thumbnail: NSImage?
     var body: some View {
-        let tint: Color = kind == .link ? .teal : .accentColor
-        Group {
-            if kind == .image {
-                Group {
-                    if let thumbnail { Image(nsImage: thumbnail).resizable().scaledToFill() }
-                    else { Color.primary.opacity(0.08) }
-                }
-                .frame(width: 64, height: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor).opacity(0.4), lineWidth: 0.5))
-            } else {
-                Image(systemName: kind.symbol)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(tint)
-                    .frame(width: 22, height: 22)
-                    .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 5))
-            }
-        }
-        .help(kind.title).accessibilityHidden(true)
-        .task(id: entry.id) {
-            guard thumbnail == nil, let data = entry.imageData else { return }
-            thumbnail = await ClipboardThumbnails.image(data, key: entry.digest, maxPixels: 160)
-        }
+        let tint: Color = kind == .image ? .purple : (kind == .link ? .teal : .accentColor)
+        Image(systemName: kind.symbol)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(tint)
+            .frame(width: 22, height: 22)
+            .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 5))
+            .help(kind.title)
+            .accessibilityHidden(true)
     }
 }
 
