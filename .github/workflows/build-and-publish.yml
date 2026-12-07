@@ -120,6 +120,11 @@ jobs:
           echo "TRAYLET_NOTARY_ISSUER_ID=$NOTARY_ISSUER_ID" >> "$GITHUB_ENV"
           echo "signed=true" >> "$GITHUB_OUTPUT"
 
+      - name: Run repository invariants and tooling tests
+        run: |
+          python3 scripts/dev/repo-lint.py
+          python3 -m unittest discover -s Tests/TrayletToolingTests
+
       - name: Package app
         run: scripts/package/package-ci.sh
 

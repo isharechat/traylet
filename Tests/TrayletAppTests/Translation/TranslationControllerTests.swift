@@ -44,8 +44,20 @@ struct TranslationControllerTests {
         await controller.submit()
         let work = try #require(controller.systemWork)
         controller.failSystem(work, reason: .notInstalled)
-        #expect(controller.flow.phase == .failed("系统未允许下载语言模型。请在“系统设置 → 通用 → 语言与地区”中下载所需语言后重试。"))
+        #expect(controller.flow.phase == .resourceRequired)
+        #expect(controller.flow.active == work)
+        #expect(controller.systemWork == nil)
+        #expect(!controller.needsSystemLanguageSettings)
+
+        controller.prepareLanguages()
+        let preparedWork = try #require(controller.systemWork)
+        controller.failSystem(preparedWork, reason: .notInstalled)
+        #expect(controller.flow.phase == .failed("未能自动下载语言包。请在“系统设置 → 通用 → 语言与地区”中下载所需语言后重试。"))
+        #expect(controller.needsSystemLanguageSettings)
+        #expect(controller.canRetrySubmission)
+
         controller.cancel()
+        #expect(!controller.needsSystemLanguageSettings)
     }
 
     @Test func engineChangeMarksCompletedOutputAsPreviousResult() async throws {
@@ -198,10 +210,12 @@ struct TranslationControllerTests {
     @Test func installedSystemTranslationBypassesSwiftUITranslationTaskExceptWhenPreparingDownloads() {
         let explicit = TranslationWork(id: UUID(), text: "Hello", source: "en", target: "zh-Hans", engine: .system)
         let autoEnglish = TranslationWork(id: UUID(), text: "Hello world", source: "auto", target: "zh-Hans", engine: .system)
+        let ambiguousAuto = TranslationWork(id: UUID(), text: "test", source: "auto", target: "zh-Hans", engine: .system)
         let numeric = TranslationWork(id: UUID(), text: "12345", source: "auto", target: "zh-Hans", engine: .system)
 
         #expect(explicit.installedSourceIdentifier == "en")
         #expect(autoEnglish.installedSourceIdentifier == "en")
+        #expect(ambiguousAuto.installedSourceIdentifier == "en")
         #expect(numeric.installedSourceIdentifier == nil)
         #expect(!TranslationSystemTaskHost.usesDirectInstalledSession(for: explicit, prepare: true))
         #expect(!TranslationSystemTaskHost.usesDirectInstalledSession(for: numeric, prepare: false))

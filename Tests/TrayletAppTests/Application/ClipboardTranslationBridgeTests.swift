@@ -113,7 +113,7 @@ import TrayletCore
         }
         await fixture.recognizer.resolve(0, .success("Obsolete text")); await reading.value
         #expect(fixture.translation.flow.input == (change == "input" ? "Manual correction" : "Previous source"))
-        #expect(fixture.translation.flow.output == "之前的译文" && fixture.translation.flow.phase == .idle)
+        #expect(fixture.translation.flow.output == (change == "input" ? "" : "之前的译文") && fixture.translation.flow.phase == .idle)
         #expect(fixture.translation.systemWork == nil && fixture.writer.writes.isEmpty)
         #expect(await fixture.client.requests.isEmpty)
     }

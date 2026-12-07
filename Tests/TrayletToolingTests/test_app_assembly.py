@@ -23,7 +23,7 @@ class AppAssemblyTests(unittest.TestCase):
         self.assertIn('TrayletUpdateFeedURL', script)
 
     def test_packaging_scripts_delegate_to_the_shared_assembler(self):
-        for name in ('package-ci.sh', 'package-local.sh'):
+        for name in ('build-from-source.sh', 'package-ci.sh', 'package-local.sh'):
             with self.subTest(script=name):
                 self.assertIn('scripts/package/assemble-app.sh', (ROOT / 'scripts' / 'package' / name).read_text())
 

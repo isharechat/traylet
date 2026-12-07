@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import Translation
@@ -53,7 +54,7 @@ enum TranslationSystemSessionFailure: Equatable, Sendable {
 
     func message(unavailable: String) -> String {
         switch self {
-        case .notInstalled: "系统未允许下载语言模型。请在“系统设置 → 通用 → 语言与地区”中下载所需语言后重试。"
+        case .notInstalled: "未能自动下载语言包。请在“系统设置 → 通用 → 语言与地区”中下载所需语言后重试。"
         case .unsupportedPairing: "系统不支持当前语言对，请更换原文或译文语言。"
         case .unableToIdentifyLanguage: "无法识别原文语言，请选择明确的原文语言后重试。"
         case .cancelled: "已取消。"
@@ -82,6 +83,11 @@ struct TranslationSystemResources: TranslationResourceChecking {
             state = await availability.status(from: Locale.Language(identifier: source), to: targetLanguage)
         }
         switch state { case .installed: return .installed; case .supported: return .downloadable; default: return .unsupported }
+    }
+
+    @MainActor static func openSystemLanguageSettings() {
+        guard let url = URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension") else { return }
+        NSWorkspace.shared.open(url)
     }
 }
 protocol TranslationRecognizing: Sendable {
@@ -249,6 +255,7 @@ struct TranslationSystemTaskHost: View {
     let prepare: Bool
     let completed: @MainActor (TranslationWork, String) -> Void
     let failed: @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void
+    @State private var fallbackToPreparedHost = false
 
     static func usesDirectInstalledSession(for work: TranslationWork, prepare: Bool) -> Bool {
         if #available(macOS 26.0, *) {
@@ -258,7 +265,7 @@ struct TranslationSystemTaskHost: View {
     }
 
     @ViewBuilder var body: some View {
-        if #available(macOS 26.0, *), !prepare, let sourceIdentifier = work.installedSourceIdentifier {
+        if #available(macOS 26.0, *), !prepare, !fallbackToPreparedHost, let sourceIdentifier = work.installedSourceIdentifier {
             Color.clear
                 .allowsHitTesting(false)
                 .task {
@@ -267,6 +274,7 @@ struct TranslationSystemTaskHost: View {
                         source: Locale.Language(identifier: sourceIdentifier),
                         target: Locale.Language(identifier: work.target),
                         completed: completed,
+                        fallback: { fallbackToPreparedHost = true },
                         failed: failed
                     )
                 }
@@ -317,6 +325,7 @@ struct TranslationSystemTaskHost: View {
         source: Locale.Language,
         target: Locale.Language,
         completed: @escaping @MainActor (TranslationWork, String) -> Void,
+        fallback: @escaping @MainActor () -> Void,
         failed: @escaping @MainActor (TranslationWork, TranslationSystemSessionFailure) -> Void
     ) async {
         let box = InstalledSessionBox()
@@ -324,6 +333,13 @@ struct TranslationSystemTaskHost: View {
             let session = TranslationSession(installedSource: source, target: target)
             guard box.attach(session) else { return }
             defer { box.clear() }
+            let ready = await session.isReady
+            guard !Task.isCancelled else { return }
+            guard ready else {
+                systemTaskLogger.notice("直连系统翻译会话尚未就绪，回退到 SwiftUI translationTask 宿主，source=\(source.maximalIdentifier, privacy: .public), target=\(target.maximalIdentifier, privacy: .public)")
+                await fallback()
+                return
+            }
             await runSession(
                 session,
                 prepare: false,
@@ -335,7 +351,12 @@ struct TranslationSystemTaskHost: View {
                     await completed(work, response.targetText)
                 },
                 onFailure: { reason in
-                    failed(work, reason)
+                    if reason == .notInstalled {
+                        systemTaskLogger.notice("直连系统翻译报未安装，回退到 SwiftUI translationTask 宿主")
+                        fallback()
+                    } else {
+                        failed(work, reason)
+                    }
                 }
             )
         } onCancel: {
@@ -354,13 +375,22 @@ struct TranslationSystemTaskHost: View {
         do {
             try Task.checkCancellation()
             if prepare {
-                if #available(macOS 26.0, *), !session.canRequestDownloads {
-                    logger.error("系统不允许请求语言下载 (canRequestDownloads=false), source=\(session.sourceLanguage?.maximalIdentifier ?? "nil", privacy: .public), target=\(session.targetLanguage?.maximalIdentifier ?? "nil", privacy: .public)")
-                    await onFailure(.notInstalled)
-                    return
+                if #available(macOS 26.0, *) {
+                    let ready = await session.isReady
+                    try Task.checkCancellation()
+                    if !ready {
+                        guard session.canRequestDownloads else {
+                            logger.error("系统不允许请求语言下载 (canRequestDownloads=false), source=\(session.sourceLanguage?.maximalIdentifier ?? "nil", privacy: .public), target=\(session.targetLanguage?.maximalIdentifier ?? "nil", privacy: .public)")
+                            await onFailure(.notInstalled)
+                            return
+                        }
+                        try await session.prepareTranslation()
+                        try Task.checkCancellation()
+                    }
+                } else {
+                    try await session.prepareTranslation()
+                    try Task.checkCancellation()
                 }
-                try await session.prepareTranslation()
-                try Task.checkCancellation()
             }
             try await body(session)
         } catch {

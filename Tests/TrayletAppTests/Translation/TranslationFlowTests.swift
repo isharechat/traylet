@@ -5,7 +5,7 @@ import TrayletCore
 
 @Suite("Translation flow") @MainActor
 struct TranslationFlowTests {
-    @Test func oldOutputIsMarkedAfterInputChangesButClearsIndependently() {
+    @Test func changingInputAutomaticallyClearsPreviousOutput() {
         let flow = TranslationFlow()
         flow.input = "Hello"
         let work = flow.begin(engine: .system)!
@@ -13,9 +13,20 @@ struct TranslationFlowTests {
         #expect(flow.outputIsCurrent)
         flow.input = "New source"
         #expect(!flow.outputIsCurrent)
-        #expect(flow.output == "你好")
-        flow.clearOutput()
+        #expect(flow.output.isEmpty)
         #expect(flow.input == "New source")
+    }
+    @Test func swappingLanguagesMovesOutputToInputAndClearsOldOutput() {
+        let flow = TranslationFlow()
+        flow.source = "en"
+        flow.target = "zh-Hans"
+        flow.input = "Hello"
+        let work = flow.begin(engine: .system)!
+        flow.complete(work, text: "你好")
+        flow.swapLanguages()
+        #expect(flow.source == "zh-Hans")
+        #expect(flow.target == "en")
+        #expect(flow.input == "你好")
         #expect(flow.output.isEmpty)
     }
     @Test func recognitionNeverSubmitsAndLateRecognitionCannotReplaceEdits() {

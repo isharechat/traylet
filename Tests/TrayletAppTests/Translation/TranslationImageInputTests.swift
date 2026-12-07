@@ -18,7 +18,7 @@ struct TranslationImageInputTests {
         await recognizer.resolve(0, result: .success("Recognized source\nSecond line"))
         await task.value
         #expect(controller.flow.input == "Recognized source\nSecond line")
-        #expect(controller.flow.output == "已有译文")
+        #expect(controller.flow.output.isEmpty)
         #expect(!controller.flow.outputIsCurrent)
         #expect(controller.flow.active == nil)
         #expect(controller.systemWork == nil)
@@ -45,7 +45,7 @@ struct TranslationImageInputTests {
         await recognizer.resolve(0, result: .success("Late recognized text"))
         await task.value
         #expect(controller.flow.input == "My correction")
-        #expect(controller.flow.output == "已有译文")
+        #expect(controller.flow.output.isEmpty)
         #expect(controller.flow.phase == .idle)
     }
     @Test func newerScreenshotOwnsInputWhenOlderRecognitionArrivesLast() async throws {
@@ -62,7 +62,7 @@ struct TranslationImageInputTests {
         await recognizer.resolve(0, result: .success("Obsolete first screenshot"))
         await first.value
         #expect(controller.flow.input == "Second screenshot text")
-        #expect(controller.flow.output == "已有译文")
+        #expect(controller.flow.output.isEmpty)
         #expect(controller.flow.phase == .idle)
     }
     @Test func cancellationPreservesExistingResultAndRejectsLateSuccess() async throws {

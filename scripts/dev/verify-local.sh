@@ -19,6 +19,7 @@ PY
 # All opt-ins below use synthetic/private fixtures. Visible system color-panel tests stay outside this run.
 export TRAYLET_V2_NATIVE_EVIDENCE_TEST_DIR="$run_dir/test-images/native"
 export TRAYLET_REWRITE_VISION_TEST=1
+python3 scripts/dev/repo-lint.py > "$run_dir/repo-lint.txt" 2>&1
 scripts/dev/swift-local.sh test --no-parallel --skip EditingColorWellTests --xunit-output "$run_dir/tests.xml" > "$run_dir/tests.txt" 2>&1
 python3 -m unittest discover -s Tests/TrayletToolingTests > "$run_dir/tooling.txt" 2>&1
 TRAYLET_APP_OUTPUT="$candidate/Traylet.app" scripts/package/package-local.sh > "$run_dir/package.txt" 2>&1

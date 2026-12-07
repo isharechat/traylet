@@ -29,6 +29,8 @@ struct TranslationLocalizationTests {
         #expect(L("搜索模型") == "Search Models")
         #expect(L("输入模型名称筛选") == "Filter by model name")
         #expect(L("没有匹配的模型") == "No Matching Models")
+        #expect(L("打开系统语言设置") == "Open Language Settings")
+        #expect(L("未能自动下载语言包。请在“系统设置 → 通用 → 语言与地区”中下载所需语言后重试。") == "Could not automatically download the language pack. Download the required languages in System Settings > General > Language & Region, then try again.")
         #expect(controller.flow.input == "发送")
         #expect(configuration.model == "模型-发送")
         let preview = try configuration.makeRequest(.translate, content: controller.flow.input)

@@ -36,6 +36,7 @@ struct TranslationLanguagePackPair: Equatable, Sendable {
     @Published var target = "zh-Hans" { didSet { if target != oldValue { reset() } } }
     @Published private(set) var state = TranslationLanguagePackState.unknown
     @Published private(set) var request: TranslationLanguagePackRequest?
+    @Published private(set) var needsSystemSettings = false
     private let availability: any TranslationResourceChecking
     private var checkTask: Task<Void, Never>?
     private var checkID = UUID()
@@ -65,6 +66,7 @@ struct TranslationLanguagePackPair: Equatable, Sendable {
         let id = UUID(), source = source, target = target
         checkID = id
         state = .checking
+        needsSystemSettings = false
         let task = Task { @MainActor [weak self, availability] in
             guard source != target else {
                 if let self, self.checkID == id { self.state = .failed("请选择不同的原文和目标语言。") }
@@ -97,6 +99,7 @@ struct TranslationLanguagePackPair: Equatable, Sendable {
         checkID = UUID()
         request = TranslationLanguagePackRequest(id: UUID(), source: source, target: target)
         state = .preparing
+        needsSystemSettings = false
     }
 
     @discardableResult
@@ -107,6 +110,7 @@ struct TranslationLanguagePackPair: Equatable, Sendable {
         case .success, .failure(.cancelled):
             return check()
         case .failure(let reason):
+            needsSystemSettings = reason == .notInstalled
             state = .failed(reason.message(unavailable: "语言包下载未完成。请检查网络或系统设置后重试。"))
             return nil
         }
@@ -116,11 +120,13 @@ struct TranslationLanguagePackPair: Equatable, Sendable {
         checkTask?.cancel(); checkTask = nil
         checkID = UUID()
         request = nil
+        needsSystemSettings = false
         if state == .checking || state == .preparing { state = .unknown }
     }
 
     private func reset() {
         cancel()
+        needsSystemSettings = false
         state = .unknown
     }
 }
@@ -176,6 +182,17 @@ struct TranslationLanguagePackSettings: View {
                     .font(.caption)
                     .foregroundStyle(.red)
                     .fixedSize(horizontal: false, vertical: true)
+                if controller.needsSystemSettings {
+                    Button(L("打开系统语言设置")) {
+                        TranslationSystemResources.openSystemLanguageSettings()
+                    }
+                    .controlSize(.small)
+                }
+            }
+        }
+        .task(id: "\(controller.source)->\(controller.target)") {
+            if controller.state == .unknown {
+                controller.check()
             }
         }
     }

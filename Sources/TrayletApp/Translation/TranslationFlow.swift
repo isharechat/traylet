@@ -20,8 +20,7 @@ struct TranslationWork: Equatable, Sendable, Identifiable {
     /// Resolves a concrete source language identifier when invoking an installed
     /// system translation session without a SwiftUI `.translationTask` host.
     var installedSourceIdentifier: String? {
-        if let resolvedSource { return resolvedSource }
-        return TranslationLanguageDetector.sample(text).flatMap(TranslationLanguageDetector.dominantIdentifier)
+        resolvedSource
     }
 }
 
@@ -29,7 +28,7 @@ enum TranslationFlowPhase: Equatable { case idle, recognizing, translating, reso
 
 /// The input revision is the ownership of every asynchronous result, including OCR.
 @MainActor final class TranslationFlow: ObservableObject {
-    @Published var input = "" { didSet { if input != oldValue { updateHasContent(); cancel(); refreshDetection() } } }
+    @Published var input = "" { didSet { if input != oldValue { updateHasContent(); clearOutputState(); cancel(); refreshDetection() } } }
     @Published private(set) var hasTranslatableContent = false
     @Published var source = "auto" { didSet { if source != oldValue { cancel(); refreshDetection() } } }
     /// Language recognized in the source text while the source language is "auto"; shown beside the source box icons.
@@ -79,7 +78,11 @@ enum TranslationFlowPhase: Equatable { case idle, recognizing, translating, reso
         active = nil; phase = .failed(message)
     }
     func requireResource(_ work: TranslationWork) { if isCurrent(work) { phase = .resourceRequired } }
-    func clearOutput() { cancel(); outputWork = nil; output = "" }
+    func clearOutput() { cancel(); clearOutputState() }
+    private func clearOutputState() {
+        if outputWork != nil { outputWork = nil }
+        if !output.isEmpty { output = "" }
+    }
     func markOutputStale() { outputWork = nil; objectWillChange.send() }
     /// Called on every keystroke, so it only publishes when there was something to cancel.
     func cancel() {
@@ -109,7 +112,10 @@ enum TranslationFlowPhase: Equatable { case idle, recognizing, translating, reso
     func swapLanguages() {
         guard source != "auto" else { return }
         let old = source; source = target; target = old
-        if !output.isEmpty { let prior = input; input = output; output = prior }
+        if !output.isEmpty {
+            let nextInput = output
+            input = nextInput
+        }
     }
 }
 

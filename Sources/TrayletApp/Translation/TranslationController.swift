@@ -14,6 +14,7 @@ import TrayletCore
     @Published private(set) var lastSourceImage: RasterImage?
     @Published private(set) var systemWork: TranslationWork?
     @Published private(set) var preparingResources = false
+    @Published private(set) var needsSystemLanguageSettings = false
     @Published private(set) var notice = ""
     /// The last selected-text read was blocked because macOS Accessibility trust is missing.
     @Published private(set) var accessibilityNotice = false
@@ -54,7 +55,11 @@ import TrayletCore
         configuration.objectWillChange.sink { [weak self] _ in
             Task { @MainActor [weak self] in self?.updateMinimumSize() }
         }.store(in: &observers)
-        flow.$input.removeDuplicates().dropFirst().sink { [weak self] _ in self?.invalidateWork() }.store(in: &observers)
+        flow.$input.removeDuplicates().dropFirst().sink { [weak self] _ in
+            guard let self else { return }
+            if !self.notice.isEmpty { self.notice = "" }
+            self.invalidateWork()
+        }.store(in: &observers)
         flow.$source.removeDuplicates().dropFirst().sink { [weak self] _ in
             self?.invalidateWork()
             Task { @MainActor [weak self] in self?.updateMinimumSize() }
@@ -187,6 +192,7 @@ import TrayletCore
         // Runs per keystroke; unchanged values are not reassigned so the window is not redrawn for nothing.
         if systemWork != nil { systemWork = nil }
         if preparingResources { preparingResources = false }
+        if needsSystemLanguageSettings { needsSystemLanguageSettings = false }
         speech.stop()
         if speakingSource != nil { speakingSource = nil }
     }
@@ -225,7 +231,7 @@ import TrayletCore
     func submit() async {
         guard !Task.isCancelled, flow.phase != .recognizing else { return }
         if retryContext != nil { retryContext = nil }
-        systemWork = nil; preparingResources = false; notice = ""
+        systemWork = nil; preparingResources = false; needsSystemLanguageSettings = false; notice = ""
         guard let work = flow.begin(engine: selectedEngine) else { return }
         if work.engine != .system {
             do {
@@ -254,6 +260,7 @@ import TrayletCore
     func prepareLanguages() {
         guard let work = flow.active, flow.phase == .resourceRequired else { return }
         guard work.resolvedSource != nil else { notice = "无法识别原文语言，请选择明确的原文语言后重新提交。"; return }
+        needsSystemLanguageSettings = false
         preparingResources = true; flow.startConfirmed(work); systemWork = work
     }
     /// Opens Translation settings, where language packs can be checked and downloaded ahead of time.
@@ -262,13 +269,22 @@ import TrayletCore
         let pair = source.map { TranslationLanguagePackPair(source: $0, target: flow.target) }
         onOpenSettings?(pair)
     }
+    func openSystemLanguageSettings() {
+        TranslationSystemResources.openSystemLanguageSettings()
+    }
     func finishSystem(_ work: TranslationWork, text: String) {
         guard flow.isCurrent(work), systemWork == work else { return }
-        systemWork = nil; preparingResources = false; flow.complete(work, text: text)
+        systemWork = nil; preparingResources = false; needsSystemLanguageSettings = false; flow.complete(work, text: text)
     }
     func failSystem(_ work: TranslationWork, reason: TranslationSystemSessionFailure = .unavailable) {
         guard flow.isCurrent(work), systemWork == work else { return }
+        let wasPreparing = preparingResources
         systemWork = nil; preparingResources = false
+        if !wasPreparing && reason == .notInstalled {
+            flow.requireResource(work)
+            return
+        }
+        needsSystemLanguageSettings = reason == .notInstalled
         failSubmission(work, message: reason.message(unavailable: "系统翻译未完成。请检查语言资源后重试，或更换语言。"))
     }
     private func performSend(_ request: TranslationAIRequest, work: TranslationWork) async {

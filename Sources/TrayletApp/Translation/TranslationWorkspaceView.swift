@@ -24,7 +24,7 @@ struct TranslationWorkspaceView: View {
         }
         .mac27ContentSurface()
         .ignoresSafeArea(.container, edges: .top)
-        .background { if let work = controller.systemWork { TranslationSystemTaskHost(work: work, prepare: controller.preparingResources, completed: controller.finishSystem, failed: controller.failSystem).id(work.id) } }
+        .background { if let work = controller.systemWork { TranslationSystemTaskHost(work: work, prepare: controller.preparingResources, completed: controller.finishSystem, failed: controller.failSystem).id("\(work.id.uuidString)-\(controller.preparingResources)") } }
         .onDisappear { controller.cancel() }
     }
 
@@ -274,11 +274,19 @@ struct TranslationWorkspaceView: View {
         case .failed(let message):
             VStack(alignment: .leading, spacing: 6) {
                 Label(L(message), systemImage: "exclamationmark.triangle").foregroundStyle(.red)
-                if controller.canRetrySubmission {
-                    Button(L("重试")) { controller.retrySubmission() }
-                        .controlSize(.small)
-                        .help(L("使用当前原文、语言和引擎重试"))
-                        .accessibilityLabel(L("重试翻译"))
+                if controller.needsSystemLanguageSettings || controller.canRetrySubmission {
+                    HStack(spacing: 8) {
+                        if controller.needsSystemLanguageSettings {
+                            Button(L("打开系统语言设置")) { controller.openSystemLanguageSettings() }
+                                .controlSize(.small)
+                        }
+                        if controller.canRetrySubmission {
+                            Button(L("重试")) { controller.retrySubmission() }
+                                .controlSize(.small)
+                                .help(L("使用当前原文、语言和引擎重试"))
+                                .accessibilityLabel(L("重试翻译"))
+                        }
+                    }
                 }
             }
         }

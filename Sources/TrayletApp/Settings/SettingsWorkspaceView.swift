@@ -301,17 +301,19 @@ import SwiftUI
     }
 
     private var shortcutFooterActions: some View {
-        HStack {
+        HStack(spacing: 8) {
             Spacer()
             if shortcuts.recordingAction != nil {
                 Button(text("取消录入", "Cancel Recording")) { shortcuts.cancel() }
-                    .buttonStyle(.borderless)
             }
             Button(text("恢复默认", "Restore Defaults")) { shortcuts.restoreDefaults() }
-                .buttonStyle(.borderless)
-                .foregroundStyle(.secondary)
         }
-        .padding(.top, 4)
+        .buttonStyle(.bordered)
+        .controlSize(.regular)
+        .font(.body)
+        .foregroundStyle(.primary)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.top, 6)
     }
     private func actionTitle(_ action: Action) -> String {
         L(action.title)

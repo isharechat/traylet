@@ -63,7 +63,7 @@ struct TranslationLanguagePackTests {
     }
 
     @Test func downloadFailuresSurfaceSpecificGuidance() async throws {
-        let availability = TranslationPackAvailability([.success(.downloadable)])
+        let availability = TranslationPackAvailability([.success(.downloadable), .success(.installed)])
         let controller = TranslationLanguagePackController(availability: availability)
         await controller.check().value
         controller.download()
@@ -71,7 +71,12 @@ struct TranslationLanguagePackTests {
 
         #expect(controller.completeDownload(request.id, outcome: .failure(.notInstalled)) == nil)
         #expect(controller.request == nil)
-        #expect(controller.state == .failed("系统未允许下载语言模型。请在“系统设置 → 通用 → 语言与地区”中下载所需语言后重试。"))
+        #expect(controller.needsSystemSettings)
+        #expect(controller.state == .failed("未能自动下载语言包。请在“系统设置 → 通用 → 语言与地区”中下载所需语言后重试。"))
+
+        await controller.check().value
+        #expect(!controller.needsSystemSettings)
+        #expect(controller.state == .installed)
     }
 
     @Test func sameSourceAndTargetNeverStartsADownload() async {

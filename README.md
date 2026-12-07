@@ -126,7 +126,7 @@ Traylet 严格遵循 macOS 原生权限机制，不修改 TCC 记录、不绕过
 | **登录时启动** | 可选 | 登录后自动在菜单栏启动 Traylet |
 
 - **外部请求边界**：仅在用户主动选择外部翻译引擎、显式切换至 AI OCR（或点击重试）以及开启自动更新检查时发起对应网络请求；默认系统翻译、本机 Vision OCR 与剪贴板归档均完全在本机运行。
-- **详细说明**：请参阅[系统权限说明](docs/guide/permissions.md)与[数据与隐私](docs/development/privacy.md)。
+- **详细说明**：请参阅[系统权限说明](docs/guide/permissions.md)。
 
 ## 文档导航
 
@@ -139,10 +139,7 @@ Traylet 严格遵循 macOS 原生权限机制，不修改 TCC 记录、不绕过
 | | [OCR 识别](docs/guide/ocr.md) | 独立识别窗口、Vision / AI OCR 与后处理 |
 | | [剪贴板历史](docs/guide/clipboard.md) | 记录生命周期、搜索筛选与本机归档 |
 | | [系统权限说明](docs/guide/permissions.md) | 权限用途与更新后重新授权说明 |
-| **开发文档** | [架构与模块](docs/development/architecture.md) | 源码结构、模块职责与本地测试命令 |
-| | [Stitch 原型与设计规范](docs/README.md#设计规范与交互原型stitch-统一维护) | 统一维护于 Stitch（`Traylet macOS Prototype` / `projects/14170263427367915595`）的全部 14 页原型与设计系统索引 |
-| | [数据与隐私](docs/development/privacy.md) | 本机离线处理、外部请求边界与凭据存储 |
-| | [构建、打包与发布](docs/development/packaging.md) | 签名、公证、双通道 CI 与本地交付 |
+| **开发参考** | [AGENTS.md](AGENTS.md) | 本地构建与验证命令 |
 
 ## 开发与贡献
 
@@ -174,7 +171,7 @@ scripts/install/deliver-local.sh        # 本地验证并安全交付至 /Applic
 - **tag 推送**：与 `VERSION` 一致的 `v*` tag 发布 GitHub 正式 Release（配置 Developer ID 与公证 Secrets 后自动完成签名公证；未配置时回退为 ad-hoc 签名的开源未公证包并标注提示）；`v*-preview` tag 发布未公证预发布（Prerelease）。
 - **合并到 `main`**：PR 合并后由 `release-on-merge.yml` 自动递增 beta 版本号、打 tag 并触发对应通道构建发布。
 
-贡献代码前请阅读 [AGENTS.md](AGENTS.md) 与 [架构与模块](docs/development/architecture.md)。
+贡献代码前请阅读 [AGENTS.md](AGENTS.md)。
 
 ## 许可证
 
