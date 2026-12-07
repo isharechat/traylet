@@ -31,10 +31,10 @@
 
 流水线定义在 `.github/workflows/build-and-publish.yml`，由 `macos-package.yml` 与 `release-on-merge.yml` 调用，在单个 Xcode 27 `arm64` runner 内配合 SwiftPM `.build` 缓存完成构建、签名、快速冒烟验证、产物归档与 Release 发布：
 
-- **正式通道（`v<VERSION>` tag）**：要求配置完整的 Apple Developer ID 证书与 App Store Connect API Key secrets，完成签名、Apple 公证、票据固定（staple）与 Gatekeeper 评估后发布正式 Release；缺少任一凭据即失败退出。
-- **预览通道（`v<VERSION>-preview` tag）**：跳过 Developer ID 公证，产出 ad-hoc 签名的开源预览包与 `.sha256` 校验文件，并在 Release 说明中标注未公证边界。
+- **正式通道（`v<VERSION>` tag）**：若已配置完整的 Apple Developer ID 证书与 App Store Connect API Key secrets，则完成签名、Apple 公证、票据固定（staple）与 Gatekeeper 评估后发布已公证正式 Release；未配置上述 secrets 时回退为 ad-hoc 签名的开源未公证包并在 Release 说明中显著标注（正式 tag 如 `v0.1.0` 不标记 `--prerelease`）。
+- **预览通道（`v<VERSION>-preview` tag）**：跳过 Developer ID 公证，产出 ad-hoc 签名的开源预览包与 `.sha256` 校验文件，并以 `--prerelease` 发布及标注未公证边界。
 
-### 正式发布所需 Repository Secrets
+### 正式公证所需 Repository Secrets
 
 - `MACOS_DEVELOPER_ID_P12_BASE64` / `MACOS_DEVELOPER_ID_P12_PASSWORD`
 - `APPLE_TEAM_ID`

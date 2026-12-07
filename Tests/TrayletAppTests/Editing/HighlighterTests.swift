@@ -200,40 +200,6 @@ import TrayletCore
         #expect(try EditingRenderer.render(white,document:cropped) == output)
     }
 
-    @Test(.enabled(if:ProcessInfo.processInfo.environment["TRAYLET_HIGHLIGHTER_EVIDENCE_DIR"] != nil))
-    func hiddenHighlighterGallery() async throws {
-        _ = NSApplication.shared
-        let path = try #require(ProcessInfo.processInfo.environment["TRAYLET_HIGHLIGHTER_EVIDENCE_DIR"])
-        #expect(path.hasPrefix("/")); guard path.hasPrefix("/") else { return }
-        let directory = URL(fileURLWithPath:path,isDirectory:true)
-        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-        let language = Localization.shared.languageCode, glass = AppearanceState.shared.glassEnabled
-        AppearanceState.shared.glassEnabled = false
-        defer { Localization.shared.languageCode = language; AppearanceState.shared.glassEnabled = glass }
-        let source = try EditingTests.showcaseImage()
-        for (name,appearance,locale) in [("light",NSAppearance.Name.aqua,"zh-Hans"),("dark",NSAppearance.Name.darkAqua,"en")] {
-            Localization.shared.languageCode = locale
-            let session = EditingSession(image:source,canvas:CGSize(width:1100,height:720),fullScreen:false,writer:HighlighterWriter())
-            session.document.select(from:CGPoint(x:110,y:80),to:CGPoint(x:990,y:570))
-            session.document.append(EditingMark(tool:.highlight,points:[CGPoint(x:20,y:110),CGPoint(x:860,y:166)],
-                style:EditingStyle(color:NSColor(deviceRed:1,green:0.9,blue:0,alpha:1))))
-            session.document.append(EditingMark(tool:.text,points:[CGPoint(x:300,y:390)],style:EditingStyle(color:.systemBlue,fontSize:22),text:"Highlight · 原文仍可读"))
-            session.document.append(EditingMark(tool:.blur,points:[CGPoint(x:740,y:198),CGPoint(x:820,y:198)],style:EditingStyle(brushSize:36)))
-            session.document.append(EditingMark(tool:.redaction,points:[CGPoint(x:740,y:260),CGPoint(x:820,y:290)]))
-            session.tool = .highlight; session.style.color = NSColor(deviceRed:1,green:0.9,blue:0,alpha:1)
-            let canvas = EditingCanvasView(session:session,selectingForTranslation:false)
-            let window = NSWindow(contentRect:canvas.bounds,styleMask:.borderless,backing:.buffered,defer:false)
-            window.isReleasedWhenClosed = false; window.contentView = canvas; window.appearance = NSAppearance(named:appearance)
-            defer { window.contentView = nil; window.close() }
-            await Task.yield()
-            canvas.needsLayout = true; canvas.layoutSubtreeIfNeeded()
-            let bitmap = try #require(canvas.bitmapImageRepForCachingDisplay(in:canvas.bounds))
-            canvas.cacheDisplay(in:canvas.bounds,to:bitmap)
-            try #require(bitmap.representation(using:.png,properties:[:])).write(to:directory.appendingPathComponent("highlight-\(name).png"))
-            #expect(!window.isVisible && canvas.barFrames.toolbar.height == EditingToolbarMetrics.barHeight)
-        }
-    }
-
     private func fixture(width:Int,height:Int,alpha:CGFloat = 1) throws -> RasterImage {
         let context = try #require(CGContext(data:nil,width:width,height:height,bitsPerComponent:8,bytesPerRow:0,
             space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))

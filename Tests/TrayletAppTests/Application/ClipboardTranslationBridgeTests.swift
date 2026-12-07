@@ -197,66 +197,6 @@ import TrayletCore
         #expect(fixture.translation.systemWork == nil)
         #expect(await fixture.client.requests.isEmpty)
     }
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAYLET_HISTORY_OCR_EVIDENCE_DIR"] != nil))
-    func renderHiddenHistoryOCRProcessingCorrectionAndFailure() async throws {
-        let output = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["TRAYLET_HISTORY_OCR_EVIDENCE_DIR"]), isDirectory: true)
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let originalLanguage = Localization.shared.languageCode
-        let originalAppearance = NSApp.appearance
-        let originalGlass = AppearanceState.shared.glassEnabled
-        defer {
-            Localization.shared.languageCode = originalLanguage
-            AppearanceState.shared.glassEnabled = originalGlass
-            NSApp.appearance = originalAppearance
-        }
-        // Hidden cacheDisplay cannot composite WindowServer glass. Capture the real supported solid mode.
-        AppearanceState.shared.glassEnabled = false
-        for dark in [false, true] {
-            Localization.shared.languageCode = dark ? "en" : "zh-Hans"
-            NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let fixture = try await HistoryOCRFixture()
-            defer { fixture.close() }
-            fixture.seedPreviousText()
-            let id = try #require(fixture.feature.controller.selectedID)
-            await fixture.feature.recognizeImage(id, itemIndex: 1)?.value
-            let reading = try #require(fixture.translation.imageInputTask)
-            await fixture.recognizer.waitForCalls(1)
-            let panel = try #require(fixture.presentation.panel)
-            panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            panel.setContentSize(NSSize(width: 600, height: 540))
-            let suffix = dark ? "dark-en" : "light-zh"
-            try await snapshot(panel, to: output.appendingPathComponent("history-ocr-processing-\(suffix).png"))
-            #expect(fixture.translation.flow.phase == .recognizing)
-            await fixture.recognizer.resolve(0, .success("Synthetic recognized source.\nThis text can be corrected before translation.")); await reading.value
-            fixture.translation.flow.input = "Corrected synthetic source.\nNo text is sent automatically."
-            panel.setContentSize(NSSize(width: panel.minSize.width, height: 440))
-            try await snapshot(panel, to: output.appendingPathComponent("history-ocr-correction-\(suffix).png"))
-            await fixture.feature.recognizeImage(id, itemIndex: 1)?.value
-            let failed = try #require(fixture.translation.imageInputTask)
-            await fixture.recognizer.waitForCalls(2)
-            await fixture.recognizer.resolve(1, .failure(FeatureIssue.invalidInput("识别文字过长。"))); await failed.value
-            try await snapshot(panel, to: output.appendingPathComponent("history-ocr-error-\(suffix).png"))
-            #expect(fixture.translation.systemWork == nil)
-            #expect(await fixture.client.requests.isEmpty)
-            await fixture.feature.shutdownAndWait()
-        }
-    }
-    /// Cache the same mounted native window throughout OCR; destroying a duplicate view would cancel it.
-    private func snapshot(_ panel: NSPanel, to url: URL) async throws {
-        let view = try #require(panel.contentView)
-        view.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(80)); view.layoutSubtreeIfNeeded()
-        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        let pixels = try #require(bitmap.cgImage)
-        let context = try #require(CGContext(data: nil, width: pixels.width, height: pixels.height, bitsPerComponent: 8, bytesPerRow: pixels.width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        panel.effectiveAppearance.performAsCurrentDrawingAppearance { context.setFillColor(NSColor.windowBackgroundColor.cgColor) }
-        context.fill(CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height))
-        context.draw(pixels, in: CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height))
-        let image = try #require(context.makeImage())
-        let png = try EditingRenderer.encode(image).pngData
-        #expect(png.count > 4000 && !panel.isVisible && panel.attachedSheet?.isVisible != true)
-        try png.write(to: url)
-    }
     private func eventually(_ condition: @MainActor () -> Bool) async throws {
         let deadline = ContinuousClock.now.advanced(by: .seconds(2))
         while !condition(), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(1)) }

@@ -2,7 +2,7 @@
 
 ## 项目范围
 
-当前产品范围是 macOS 菜单栏截图（区域/整屏/滚动长截图）与标注编辑、输入/截图翻译、独立 OCR 识别、始终本机保存且整段运行记录的剪贴板历史及系统权限管理。应用指南见[docs/guide/](docs/guide/getting-started.md)，文档总入口见[docs/README.md](docs/README.md)。先检查当前源码和任务状态；不要根据历史记录推断当前实现或验收结果。
+当前产品范围是 macOS 菜单栏截图（区域/屏幕/滚动截图）与标注编辑、输入/截图翻译、独立 OCR 识别、始终本机保存且整段运行记录的剪贴板历史及系统权限管理。应用指南见[docs/guide/](docs/guide/getting-started.md)，文档总入口见[docs/README.md](docs/README.md)。先检查当前源码和任务状态；不要根据历史记录推断当前实现或验收结果。
 
 ## 协作与迭代工作流
 
@@ -61,5 +61,5 @@ python3 -m unittest discover -s Tests/TrayletToolingTests
 
 - **版本元数据源**：根目录 `VERSION` 与 `BUILD_NUMBER` 是唯一打包元数据源，不在本文件硬编码具体版本号。
 - **统一组装与冒烟检查**：脚本按用途分在 `scripts/dev`、`scripts/package`、`scripts/install`。应用组装与签名统一走 `scripts/package/assemble-app.sh`（`build-from-source.sh`、`package-local.sh`、`package-ci.sh` 均调用它），新增打包入口或改动资源时不得绕过它单独签名二进制，否则会重现“已损坏”提示。打包产物上传或发布前必须通过 `scripts/package/smoke-package.sh`，验签通过不等于能运行，不可省略。
-- **双通道发布**：tag 决定发布通道。`v<VERSION>` 为正式通道，必须 Developer ID 签名并完成 Apple 公证，缺凭据即失败关闭；`v<VERSION>-preview` 为预览通道，产出 ad-hoc 签名的未公证包，Release 说明须标注该边界。详见[打包与发布](docs/development/packaging.md)。
+- **双通道发布**：tag 决定发布通道。`v<VERSION>` 发布正式 Release（配置 Developer ID 与 Apple 公证凭据时执行正式签名与公证；未配置时回退为 ad-hoc 签名的开源未公证包并显著标注提示）；`v<VERSION>-preview` 发布未公证预发布（Prerelease），Release 说明须标注该边界。详见[打包与发布](docs/development/packaging.md)。
 - **本地交付**：不能把打包等同放行；本机安装使用 `scripts/install/deliver-local.sh`，运行状态未知时会安全暂存且不强退。

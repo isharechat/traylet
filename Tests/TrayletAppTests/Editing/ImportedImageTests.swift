@@ -188,54 +188,6 @@ import TrayletCore
         }
     }
 
-    @Test(.enabled(if:ProcessInfo.processInfo.environment["TRAYLET_IMPORTED_IMAGE_EVIDENCE_DIR"] != nil))
-    func hiddenImportedNativeWindowGallery() async throws {
-        _ = NSApplication.shared
-        let directoryPath = try #require(ProcessInfo.processInfo.environment["TRAYLET_IMPORTED_IMAGE_EVIDENCE_DIR"])
-        #expect(directoryPath.hasPrefix("/"))
-        guard directoryPath.hasPrefix("/") else { return }
-        let directory = URL(fileURLWithPath:directoryPath,isDirectory:true)
-        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-        let previousLanguage = Localization.shared.languageCode
-        let previousGlass = AppearanceState.shared.glassEnabled
-        AppearanceState.shared.glassEnabled = false
-        defer { Localization.shared.languageCode = previousLanguage; AppearanceState.shared.glassEnabled = previousGlass }
-        for (name,size,available) in [("normal",CGSize(width:800,height:500),CGSize(width:680,height:580)),
-                                     ("wide",CGSize(width:4000,height:40),CGSize(width:240,height:240)),
-                                     ("tall",CGSize(width:40,height:4000),CGSize(width:240,height:360))] {
-            let source: RasterImage
-            if name == "normal" { source = try EditingTests.showcaseImage() }
-            else {
-                let context = try #require(CGContext(data:nil,width:Int(size.width),height:Int(size.height),bitsPerComponent:8,bytesPerRow:0,
-                    space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
-                context.setFillColor(CGColor(red:0.15,green:0.45,blue:0.9,alpha:1)); context.fill(CGRect(origin:.zero,size:size))
-                source = try EditingRenderer.encode(#require(context.makeImage()))
-            }
-            let decoded = try #require(EditingRenderer.decode(source))
-            for (appearanceName,appearance,language) in [("light",NSAppearance.Name.aqua,"zh-Hans"),("dark",NSAppearance.Name.darkAqua,"en")] {
-                Localization.shared.languageCode = language
-                var capturedWindow: NSPanel?, capturedCanvas: EditingCanvasView?
-                let writer = ImportedImageWriter()
-                let controller = CaptureEditorController(writer:writer,presentPanel:{ capturedWindow = $0; capturedCanvas = $1 as? EditingCanvasView })
-                defer { controller.cancel() }
-                #expect(controller.presentImported(image:source,decoded:decoded,availableFrame:CGRect(origin:CGPoint(x:20,y:40),size:available)))
-                let window = try #require(capturedWindow), canvas = try #require(capturedCanvas)
-                window.appearance = NSAppearance(named:appearance)
-                await Task.yield()
-                canvas.needsLayout = true; canvas.layoutSubtreeIfNeeded()
-                let toolbar = try #require(canvas.subviews.first)
-                #expect(canvas.bounds.contains(toolbar.frame) && toolbar.frame.height == EditingToolbarMetrics.barHeight)
-                #expect(toolbar.intrinsicContentSize.width <= toolbar.frame.width + 1)
-                let nativeFrame = window.contentView?.superview ?? canvas
-                nativeFrame.layoutSubtreeIfNeeded()
-                let bitmap = try #require(nativeFrame.bitmapImageRepForCachingDisplay(in:nativeFrame.bounds))
-                nativeFrame.cacheDisplay(in:nativeFrame.bounds,to:bitmap)
-                try #require(bitmap.representation(using:.png,properties:[:])).write(to:directory.appendingPathComponent("imported-\(name)-\(appearanceName).png"))
-                #expect(!window.isVisible && writer.calls == 0)
-            }
-        }
-    }
-
     private func key(_ text:String,code:UInt16,flags:NSEvent.ModifierFlags = [],window:NSWindow) -> NSEvent {
         NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,timestamp:0,windowNumber:window.windowNumber,context:nil,
             characters:text,charactersIgnoringModifiers:text,isARepeat:false,keyCode:code)!

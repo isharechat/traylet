@@ -11,6 +11,8 @@ import Testing
             navigation.navigate(to: section)
             #expect(navigation.current == section)
         }
+        #expect(SettingsSection.ocr.title(english: false) == "OCR 识别")
+        #expect(SettingsSection.ocr.title(english: true) == "OCR Recognition")
     }
 }
 

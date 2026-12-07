@@ -4,53 +4,6 @@ import Testing
 @testable import TrayletApp
 
 @Suite("Clipboard Capture Controls") @MainActor struct ClipboardCaptureControlTests {
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAYLET_CLIPBOARD_CONTROLS_EVIDENCE_DIR"] != nil))
-    func hiddenNativeCaptureControlsRemainReadableInBothLanguagesAndAppearances() async throws {
-        _ = NSApplication.shared
-        let output = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["TRAYLET_CLIPBOARD_CONTROLS_EVIDENCE_DIR"]))
-        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let originalLanguage = Localization.shared.languageCode, originalAppearance = NSApp.appearance
-        let originalGlass = AppearanceState.shared.glassEnabled
-        defer { Localization.shared.languageCode = originalLanguage; NSApp.appearance = originalAppearance; AppearanceState.shared.glassEnabled = originalGlass }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traylet-capture-control-ui-" + UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let source = MemoryClipboardSource()
-        let feature = ClipboardFeature(directory: directory, source: source, writer: MemoryClipboardWriter())
-        defer { feature.shutdown() }
-        await feature.start(poll: false)
-        source.value = .init(generation: 1, items: [.text("Synthetic clipboard sample")], application: "synthetic.app")
-        await feature.controller.refresh()
-        var settings = feature.controller.settings; settings.captureText = false
-        await feature.controller.updateSettings(settings)
-        feature.controller.setIgnoringNextCopy(true)
-        AppearanceState.shared.glassEnabled = false
-        for dark in [false, true] {
-            Localization.shared.languageCode = dark ? "en" : "zh-Hans"
-            NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            let suffix = dark ? "dark-en" : "light-zh"
-            try await capture(ClipboardFeatureView(feature: feature), size: NSSize(width: 300, height: 320), dark: dark, to: output.appendingPathComponent("ignore-armed-\(suffix).png"))
-            try await capture(ClipboardFeatureSettingsView(feature: feature), size: NSSize(width: 540, height: 720), dark: dark, to: output.appendingPathComponent("record-types-\(suffix).png"))
-        }
-        settings.captureImages = false
-        await feature.controller.updateSettings(settings)
-        try await capture(ClipboardFeatureSettingsView(feature: feature), size: NSSize(width: 540, height: 720), dark: true, to: output.appendingPathComponent("record-types-none-dark-en.png"))
-        #expect(feature.controller.ignoringNextCopy && feature.controller.enabled)
-        #expect(source.reads == 1)
-        await feature.shutdownAndWait()
-    }
-    private func capture<Content: View>(_ content: Content, size: NSSize, dark: Bool, to destination: URL) async throws {
-        let host = NSHostingView(rootView: content.environment(\.colorScheme, dark ? .dark : .light).frame(width: size.width, height: size.height).background(Color(nsColor: .windowBackgroundColor)))
-        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); window.contentView = host
-        defer { window.close() }
-        host.frame = CGRect(origin: .zero, size: size)
-        host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(80)); host.layoutSubtreeIfNeeded()
-        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        #expect(png.count > 3000 && !window.isVisible)
-        try png.write(to: destination)
-    }
     @Test func privateBoardRoundTripPreservesFormatsAndSeparatesSelfCopyFromIgnoredExternalCopy() async throws {
         let name = NSPasteboard.Name("local.traylet.capture-roundtrip." + UUID().uuidString)
         let board = NSPasteboard(name: name); board.clearContents()

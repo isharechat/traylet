@@ -11,7 +11,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .general: english ? "General" : "通用"
         case .shortcuts: english ? "Shortcuts" : "快捷键"
-        case .ocr: "OCR"
+        case .ocr: english ? "OCR Recognition" : "OCR 识别"
         case .translation: english ? "Translation" : "翻译"
         case .clipboard: english ? "Clipboard" : "剪贴板"
         case .permissions: english ? "Permissions" : "权限"

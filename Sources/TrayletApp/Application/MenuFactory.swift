@@ -7,7 +7,7 @@ import AppKit
         let rows: [(Action, String, String)] = [(.regionCapture, "crop", "Region Capture"), (.screenCapture, "display", "Screen Capture"),
             (.scrollingCapture, "arrow.up.and.down.square", "Scrolling Capture"),
             (.inputTranslation, "character.bubble", "Translate Text"), (.captureTranslation, "viewfinder", "Translate Screenshot"),
-            (.ocr, "text.viewfinder", "OCR"),
+            (.ocr, "text.viewfinder", "OCR Recognition"),
             (.clipboard, "doc.on.clipboard", "Clipboard")]
         for (index, row) in rows.enumerated() {
             if index == 3 || index == 5 || index == 6 { menu.addItem(.separator()) }

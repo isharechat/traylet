@@ -88,8 +88,8 @@ import SwiftUI
 
     static func appSummary(english: Bool) -> String {
         english
-            ? "Lightweight native macOS menu bar utility for screenshot annotation, translation, OCR, and clipboard history."
-            : "轻量原生 macOS 菜单栏工具，集成截图标注、翻译、OCR 与剪贴板历史。"
+            ? "Lightweight native macOS menu bar utility for screenshot annotation, translation, OCR recognition, and clipboard history."
+            : "轻量原生 macOS 菜单栏工具，集成截图标注、翻译、OCR 识别与剪贴板历史。"
     }
 
     static func currentMacOSVersionString() -> String {
@@ -370,11 +370,11 @@ import SwiftUI
                 .padding(.vertical, 9)
                 Divider()
                 HStack(spacing: 12) {
-                    Text(text("包含开源预览版", "Include open-source preview releases"))
+                    Text(text("包含预览版", "Include preview releases"))
                         .font(.body)
                     Spacer(minLength: 8)
                     Toggle(
-                        text("包含开源预览版", "Include open-source preview releases"),
+                        text("包含预览版", "Include preview releases"),
                         isOn: Binding(
                             get: { preferences.value.includePreviewUpdates },
                             set: { value in
@@ -408,7 +408,7 @@ import SwiftUI
                 .padding(.vertical, 10)
                 Divider()
                 HStack {
-                    Text(text("更新日志与问题反馈", "Changelog & Feedback"))
+                    Text(text("发布与反馈", "Releases & Feedback"))
                     Spacer()
                     HStack(spacing: 6) {
                         aboutExternalLink("Releases", destination: Self.releasesURL)

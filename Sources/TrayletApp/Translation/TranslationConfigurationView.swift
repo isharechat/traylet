@@ -236,13 +236,6 @@ struct TranslationConfigurationView: View {
         if configuration.deeplKey != deeplKeyDraft { configuration.deeplKey = deeplKeyDraft }
         if configuration.customPrompt != customPromptDraft { configuration.customPrompt = customPromptDraft }
     }
-    private static func note(_ engine: TranslationEngineChoice) -> String {
-        switch engine {
-        case .system: "离线"
-        case .ai, .deepl: "需密钥"
-        case .google, .myMemory: "免密钥"
-        }
-    }
 }
 
 enum TranslationModelFilter {

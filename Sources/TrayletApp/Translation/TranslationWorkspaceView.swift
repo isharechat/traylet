@@ -103,7 +103,7 @@ struct TranslationWorkspaceView: View {
         Mac27GlassCapsule(spacing: 2, horizontalPadding: 4) {
             WorkspaceIconButton(
                 symbol: "text.viewfinder",
-                label: controller.lastSourceImage != nil ? "在 OCR 窗口查看原图" : "截图 OCR 识别"
+                label: controller.lastSourceImage != nil ? "在 OCR 识别窗口查看原图" : "OCR 识别"
             ) {
                 controller.openOCR()
             }

@@ -30,15 +30,5 @@ import Testing
             let corner = try #require(bitmap.colorAt(x: 0, y: 0))
             #expect(corner.alphaComponent == 0)
         }
-        if let path = ProcessInfo.processInfo.environment["TRAYLET_BRAND_EXPORT_DIR"] {
-            let directory = URL(fileURLWithPath: path, isDirectory: true)
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            for (name, size, template) in [("traylet-logo.png", CGFloat(1024), false), ("traylet-menubar-template.png", CGFloat(36), true)] {
-                let data = try #require(Brand.mark(size: size, template: template).tiffRepresentation)
-                let bitmap = try #require(NSBitmapImageRep(data: data))
-                let png = try #require(bitmap.representation(using: .png, properties: [:]))
-                try png.write(to: directory.appendingPathComponent(name))
-            }
-        }
     }
 }

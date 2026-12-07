@@ -248,7 +248,7 @@ struct EditingToolbar: View {
     }
 
     @ViewBuilder private func exportActionMenuItems(includeOCR: Bool = true) -> some View {
-        Button { triggerTranslate() } label: { Label(L("翻译截图"), systemImage: "translate") }
+        Button { triggerTranslate() } label: { Label(L("截图翻译"), systemImage: "translate") }
         if includeOCR {
             Button { triggerOCR() } label: { Label(L("OCR 识别"), systemImage: "text.viewfinder") }
         }

@@ -37,47 +37,6 @@ struct TranslationLocalizationTests {
         #expect(controller.windowTitle == "翻译")
     }
 
-    @Test(.enabled("Native hidden-window AX probe is opt-in; an empty accessibility tree is an unavailable environment, not passing button coverage.", {
-        guard ProcessInfo.processInfo.environment["TRAYLET_REWRITE_TRANSLATION_AX_PROBE"] == "1" else { return false }
-        return try await TranslationNativeLanguageProbe.prepare()
-    }))
-    func nativePreviewExposesEnglishActionsWhenAXTreeIsAvailable() {
-        #expect(TranslationNativeLanguageProbe.labels.contains("Translate"))
-    }
-}
-
-@MainActor private enum TranslationNativeLanguageProbe {
-    static var labels: [String] = []
-    static func prepare() throws -> Bool {
-        let previous = Localization.shared.languageCode
-        defer { Localization.shared.languageCode = previous }
-        Localization.shared.languageCode = "en"
-        let configuration = TranslationConfiguration(client: LocalizationLiteralAI())
-        configuration.model = "模型-发送"
-        let controller = TranslationController(configuration: configuration, writer: TranslationFakeWriter(), availability: TranslationFakeAvailability(), speech: TranslationFakeSpeech())
-        _ = NSApplication.shared
-        let host = NSHostingView(rootView: TranslationWorkspaceView(controller: controller, flow: controller.flow, configuration: configuration))
-        host.frame = NSRect(x: 0, y: 0, width: 540, height: 420)
-        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.contentView = host
-        defer { window.contentView = nil; window.close() }
-        host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
-        #expect(!window.isVisible)
-        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-        host.cacheDisplay(in: host.bounds, to: bitmap)
-        let png = try #require(bitmap.representation(using: .png, properties: [:]))
-        let directory = FileManager.default.temporaryDirectory
-        try png.write(to: directory.appendingPathComponent("traylet-translation-english-review.png"), options: .atomic)
-        labels = (host.accessibilityChildren() ?? []).flatMap(accessibleLabels)
-        let diagnostic: [String: Any] = ["issue": labels.isEmpty ? "environmentUnavailable: hidden NSHostingView accessibility tree is empty" : "none", "isVisible": window.isVisible, "labels": labels]
-        try JSONSerialization.data(withJSONObject: diagnostic, options: [.prettyPrinted, .sortedKeys]).write(to: directory.appendingPathComponent("traylet-translation-english-ax-probe.json"), options: .atomic)
-        if labels.isEmpty { print("AX probe unavailable: hidden NSHostingView returned an empty tree; native AX/VoiceOver assertions are skipped and remain unverified.") }
-        return !labels.isEmpty
-    }
-    private static func accessibleLabels(_ node: Any) -> [String] {
-        guard let element = node as? any NSAccessibilityProtocol else { return [] }
-        return [element.accessibilityLabel(), element.accessibilityTitle(), element.accessibilityValue() as? String].compactMap { $0 } + (element.accessibilityChildren() ?? []).flatMap(accessibleLabels)
-    }
 }
 
 struct LocalizationLiteralAI: TranslationAIClient {

@@ -19,5 +19,7 @@ import Testing
         #expect(menu.items.filter(\.isSeparatorItem).count == 4)
         let sepIndices = menu.items.enumerated().compactMap { $0.element.isSeparatorItem ? $0.offset : nil }
         #expect(sepIndices == [3, 6, 8, 10])
+        let englishTitles = MenuFactory.make(bindings: ShortcutAssignment.defaults, english: true).items.filter { !$0.isSeparatorItem }.map(\.title)
+        #expect(englishTitles == ["Region Capture", "Screen Capture", "Scrolling Capture", "Translate Text", "Translate Screenshot", "OCR Recognition", "Clipboard", "Settings", "Quit"])
     }
 }

@@ -17,21 +17,8 @@ paths += [Path('assets/brand/Traylet.icns')] + [p for p in Path('Sources/Traylet
 (Path(sys.argv[1])/'input-hashes.json').write_text(json.dumps({str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths},sort_keys=True))
 PY
 # All opt-ins below use synthetic/private fixtures. Visible system color-panel tests stay outside this run.
-export TRAYLET_ICON_SNAPSHOT="$run_dir/test-images/icons.png"
-export TRAYLET_SETTINGS_SURFACE_DIR="$run_dir/test-images/settings-surfaces"
 export TRAYLET_V2_NATIVE_EVIDENCE_TEST_DIR="$run_dir/test-images/native"
-export TRAYLET_REFERENCE_PERF_DIR="$run_dir/performance"
-export TRAYLET_IMPORTED_IMAGE_EVIDENCE_DIR="$run_dir/test-images/imported"
-export TRAYLET_HIGHLIGHTER_EVIDENCE_DIR="$run_dir/test-images/highlighter"
-export TRAYLET_HISTORY_OCR_EVIDENCE_DIR="$run_dir/test-images/history-ocr"
-export TRAYLET_CLIPBOARD_CONTROLS_EVIDENCE_DIR="$run_dir/test-images/clipboard-controls"
-export TRAYLET_PRECISE_EDITING_EVIDENCE_DIR="$run_dir/test-images/precise-editing"
-export TRAYLET_OBJECT_EDITING_EVIDENCE_DIR="$run_dir/test-images/object-editing"
-export TRAYLET_TEXT_OBJECT_EVIDENCE_DIR="$run_dir/test-images/text-object"
-export TRAYLET_REWRITE_TRANSLATION_AX_PROBE=1 TRAYLET_PERF=1 TRAYLET_REFERENCE_PERF=1 TRAYLET_REWRITE_VISION_TEST=1
-TRAYLET_CLIPBOARD_SNAPSHOT_DIR="$run_dir/test-images/clipboard" \
-TRAYLET_SETTINGS_SNAPSHOT_DIR="$run_dir/test-images/settings" \
-TRAYLET_REWRITE_TRANSLATION_EVIDENCE_DIR="$run_dir/test-images/translation" \
+export TRAYLET_REWRITE_VISION_TEST=1
 scripts/dev/swift-local.sh test --no-parallel --skip EditingColorWellTests --xunit-output "$run_dir/tests.xml" > "$run_dir/tests.txt" 2>&1
 python3 -m unittest discover -s Tests/TrayletToolingTests > "$run_dir/tooling.txt" 2>&1
 TRAYLET_APP_OUTPUT="$candidate/Traylet.app" scripts/package/package-local.sh > "$run_dir/package.txt" 2>&1

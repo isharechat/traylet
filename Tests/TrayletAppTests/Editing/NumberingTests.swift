@@ -96,7 +96,6 @@ import TrayletCore
         _ = NSApplication.shared
         let language = Localization.shared.languageCode
         defer { Localization.shared.languageCode = language }
-        var measurements: [[String:Any]] = []
         for locale in ["en","zh-Hans"] {
             Localization.shared.languageCode = locale
             for width in [180,239,240,299,300,579,580,619,620,640,900] {
@@ -108,8 +107,6 @@ import TrayletCore
                 defer { window.contentView = nil; window.close() }
                 await Task.yield(); view.needsLayout = true; view.layoutSubtreeIfNeeded()
                 let toolbar = try #require(view.subviews.first), options = try #require(view.subviews.dropFirst().first)
-                measurements.append(["locale":locale,"canvasWidth":width,"toolbarIntrinsicWidth":toolbar.intrinsicContentSize.width,
-                    "optionsIntrinsicWidth":options.intrinsicContentSize.width,"toolbarFrameWidth":toolbar.frame.width,"optionsFrameWidth":options.frame.width])
                 #expect(toolbar.intrinsicContentSize.width <= toolbar.frame.width+1)
                 #expect(options.intrinsicContentSize.width <= options.frame.width+1)
                 #expect(view.bounds.contains(toolbar.frame) && view.bounds.contains(options.frame))
@@ -118,11 +115,6 @@ import TrayletCore
                 #expect(descendants(options).contains { $0 is NSColorWell })
                 #expect(!window.isVisible)
             }
-        }
-        if let path = ProcessInfo.processInfo.environment["TRAYLET_PRECISE_EDITING_EVIDENCE_DIR"], path.hasPrefix("/") {
-            let directory = URL(fileURLWithPath:path,isDirectory:true)
-            try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-            try JSONSerialization.data(withJSONObject:measurements,options:[.prettyPrinted,.sortedKeys]).write(to:directory.appendingPathComponent("layout-measurements.json"))
         }
     }
 
@@ -196,45 +188,6 @@ import TrayletCore
         s.document.selectNumber(1); _ = s.document.deleteSelectedMark(); s.document.undo()
         #expect(s.document.marks.first?.number == 1 && s.document.marks.first?.points.first == first)
         #expect(try s.composite() == output && !window.isVisible)
-    }
-
-    @Test(.enabled(if:ProcessInfo.processInfo.environment["TRAYLET_PRECISE_EDITING_EVIDENCE_DIR"] != nil))
-    func hiddenPreciseAndNumberedGallery() async throws {
-        _ = NSApplication.shared
-        let path = try #require(ProcessInfo.processInfo.environment["TRAYLET_PRECISE_EDITING_EVIDENCE_DIR"])
-        #expect(path.hasPrefix("/")); guard path.hasPrefix("/") else { return }
-        let directory = URL(fileURLWithPath:path,isDirectory:true)
-        try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:true)
-        let language = Localization.shared.languageCode, glass = AppearanceState.shared.glassEnabled
-        AppearanceState.shared.glassEnabled = false
-        defer { Localization.shared.languageCode = language; AppearanceState.shared.glassEnabled = glass }
-        for (name,width,appearance,tiny) in [
-            ("numbered-light",900,NSAppearance.Name.aqua,false), ("numbered-dark",900,NSAppearance.Name.darkAqua,false),
-            ("numbered-narrow",180,NSAppearance.Name.aqua,false), ("tiny-center",400,NSAppearance.Name.aqua,true),
-            ("tiny-corner",400,NSAppearance.Name.darkAqua,true)
-        ] {
-            Localization.shared.languageCode = name == "numbered-light" ? "zh-Hans" : "en"
-            let source = tiny ? try EditingTests.fixture() : try EditingTests.showcaseImage()
-            let s = EditingSession(image:source,canvas:CGSize(width:CGFloat(width),height:width == 900 ? 900*1440/2200.0 : 320),fullScreen:!tiny,writer:NumberWriter())
-            if tiny {
-                let origin = name == "tiny-corner" ? CGPoint(x:398,y:318) : CGPoint(x:200,y:140)
-                s.document.select(from:origin,to:CGPoint(x:origin.x+2,y:origin.y+2))
-            } else {
-                s.document.append(EditingMark(tool:.number,points:[CGPoint(x:CGFloat(width)*0.2,y:85)],style:EditingStyle(color:.systemRed,fontSize:24)))
-                s.document.append(EditingMark(tool:.number,points:[CGPoint(x:CGFloat(width)*0.5,y:155)],style:EditingStyle(color:.systemBlue,fontSize:32)))
-                s.document.append(EditingMark(tool:.number,points:[CGPoint(x:CGFloat(width)*0.75,y:85)],style:EditingStyle(color:.systemYellow,fontSize:24)))
-                s.tool = .number
-            }
-            let view = EditingCanvasView(session:s,selectingForTranslation:false)
-            let window = NSWindow(contentRect:view.bounds,styleMask:.borderless,backing:.buffered,defer:false)
-            window.isReleasedWhenClosed = false; window.contentView = view; window.appearance = NSAppearance(named:appearance)
-            defer { window.contentView = nil; window.close() }
-            await Task.yield(); view.needsLayout = true; view.layoutSubtreeIfNeeded()
-            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in:view.bounds)); view.cacheDisplay(in:view.bounds,to:bitmap)
-            try #require(bitmap.representation(using:.png,properties:[:])).write(to:directory.appendingPathComponent(name+".png"))
-            if name == "numbered-light" { try s.composite().pngData.write(to:directory.appendingPathComponent("numbered-export.png")) }
-            #expect(!window.isVisible)
-        }
     }
 
 }

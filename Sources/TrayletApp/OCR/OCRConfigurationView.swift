@@ -44,7 +44,7 @@ struct OCRConfigurationView: View {
             }
             .toggleStyle(.switch)
 
-            Section(L("OCR 引擎")) {
+            Section(L("识别引擎")) {
                 ForEach(orderedEngines) { engine in
                     engineRow(engine)
                     if engine == .ai && aiExpanded {
@@ -90,8 +90,8 @@ struct OCRConfigurationView: View {
                     StatusPill(text: L("离线"), tint: .green)
                 } else {
                     StatusPill(
-                        text: L(aiReady ? "已配置" : "需密钥"),
-                        tint: aiReady ? .green : .accentColor
+                        text: L(aiReady ? "已配置" : "未配置"),
+                        tint: aiReady ? .green : .orange
                     )
                 }
             }

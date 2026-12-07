@@ -209,18 +209,6 @@ struct TranslationEngineIconTests {
             #expect(bounds.width >= minimumWidth && bounds.height >= 20, "\(name) is not truncated")
         }
     }
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAYLET_ICON_SNAPSHOT"] != nil))
-    func renderIcons() throws {
-        let view = VStack(alignment: .leading, spacing: 12) {
-            ForEach([CGFloat(48), 18, 16], id: \.self) { size in
-                HStack(spacing: 12) { ForEach(TranslationEngineChoice.allCases) { TranslationEngineIcon(engine: $0, size: size) } }
-            }
-        }.padding(16).background(Color.white)
-        let host = NSHostingView(rootView: view); host.frame = NSRect(x: 0, y: 0, width: 400, height: 180)
-        host.layoutSubtreeIfNeeded()
-        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds)); host.cacheDisplay(in: host.bounds, to: bitmap)
-        try #require(bitmap.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: ProcessInfo.processInfo.environment["TRAYLET_ICON_SNAPSHOT"]!))
-    }
 }
 
 private actor TranslationSequenceHTTP: TranslationHTTPTransport {

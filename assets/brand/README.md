@@ -4,7 +4,5 @@
 
 - `Traylet.icns`：macOS 应用图标。
 - `traylet-app-icon-1024.png`：关于页和应用资源使用的 1024px 图标。
-- `traylet-logo.png`：透明底品牌标记。
-- `traylet-menubar-template.png`：菜单栏单色标记参考图；实际菜单图形由源码绘制。
 
 这些资产描述当前品牌，不代表 Dock、Finder、菜单栏、多显示器或各系统外观的实机视觉验收。

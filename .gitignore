@@ -17,6 +17,3 @@ __pycache__/
 
 # Local tool configuration
 .claude/
-
-# Internal stage-by-stage handoffs and local verification history
-docs/archive/pre-mvp-development/

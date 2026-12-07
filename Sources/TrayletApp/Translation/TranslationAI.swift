@@ -17,7 +17,7 @@ extension TranslationEngineChoice {
 enum TranslationAIProvider: String, Codable, CaseIterable, Identifiable, Sendable {
     case openAI, compatible
     var id: String { rawValue }
-    var title: String { self == .openAI ? "OpenAI" : "自定义 OpenAI 兼容" }
+    var title: String { self == .openAI ? "OpenAI" : "OpenAI 兼容" }
 }
 struct TranslationAISettings: Equatable, Sendable {
     let endpoint: String

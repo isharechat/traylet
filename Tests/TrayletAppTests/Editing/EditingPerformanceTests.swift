@@ -3,7 +3,7 @@ import Testing
 import TrayletCore
 @testable import TrayletApp
 
-/// Timing probes for hot paths; run with TRAYLET_PERF=1 to print numbers. They never gate normal runs.
+/// Fixture helper for rendering performance and blur tests.
 @Suite("Performance Probes") @MainActor struct PerformanceProbes {
 
     static func screenshot(width: Int, height: Int) -> CGImage {
@@ -19,53 +19,6 @@ import TrayletCore
         }
         return context.makeImage()!
     }
-    static func time(_ label: String, repeats: Int = 3, _ body: () throws -> Void) rethrows {
-        var best = Double.infinity
-        for _ in 0..<repeats {
-            let start = ContinuousClock.now
-            try body()
-            let elapsed = ContinuousClock.now - start
-            best = min(best, Double(elapsed.components.attoseconds) / 1e15 + Double(elapsed.components.seconds) * 1000)
-        }
-        print("PERF \(label): \(String(format: "%.1f", best)) ms")
-    }
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAYLET_PERF"] != nil)) func blurComposeOnRetinaScreenshot() throws {
-        let image = Self.screenshot(width: 3024, height: 1964)
-        var document = EditingDocument(canvas: CGSize(width: 1512, height: 982), fullScreen: true)
-        for i in 0..<8 {
-            let y = CGFloat(100 + i * 100)
-            document.append(EditingMark(tool: .blur, points: [CGPoint(x: 200, y: y), CGPoint(x: 420, y: y)], style: EditingStyle(brushSize: 40)))
-        }
-        try Self.time("compose 3024x1964 with 8 blur strokes") { _ = try EditingRenderer.compose(image, document: document) }
-    }
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAYLET_PERF"] != nil)) func clipboardRowDisplay() {
-        let entries = (0..<300).map { i in
-            let text = String(repeating: "第\(i)条剪贴板内容 with some English words. ", count: 400)
-            return ClipboardEntry(id: UUID(), digest: "\(i)", items: [.text(text)], capturedAt: Date(), favorite: false, application: "com.example")
-        }
-        let controller = ClipboardController(source: ProbeSource(), writer: ProbeWriter())
-        Self.time("300 rows display text x10 renders") {
-            for _ in 0..<10 { for entry in entries { _ = controller.display(entry) } }
-        }
-    }
-
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAYLET_PERF"] != nil)) func translationTypingIntoLongText() {
-        let flow = TranslationFlow()
-        flow.input = String(repeating: "The weather is lovely today, so let us walk in the park. ", count: 300)
-        Self.time("200 keystrokes appended to 17k chars") {
-            for i in 0..<200 { flow.input += i % 2 == 0 ? "a" : " " }
-        }
-    }
-}
-
-@MainActor private final class ProbeSource: ClipboardSource {
-    var generation = 0
-    func read(expectedGeneration: Int, excluding: Set<String>) -> ClipboardSnapshot? { nil }
-}
-@MainActor private final class ProbeWriter: ClipboardWriting {
-    func write(_ items: [ClipboardContent], marker: String) -> ClipboardWriteResult { .failed }
 }
 
 import Accelerate

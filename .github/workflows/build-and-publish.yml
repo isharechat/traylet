@@ -82,6 +82,7 @@ jobs:
             swiftpm-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.swift }}-
 
       - name: Prepare Developer ID signing and notarization
+        id: signing
         if: steps.resolve.outputs.mode == 'release-signed'
         env:
           CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_DEVELOPER_ID_P12_BASE64 }}
@@ -92,8 +93,9 @@ jobs:
           NOTARY_PRIVATE_KEY_P8: ${{ secrets.APPSTORE_CONNECT_PRIVATE_KEY_P8 }}
         run: |
           if [[ -z "$CERTIFICATE_P12_BASE64" || -z "$CERTIFICATE_P12_PASSWORD" || -z "$APPLE_TEAM_ID" || -z "$NOTARY_KEY_ID" || -z "$NOTARY_ISSUER_ID" || -z "$NOTARY_PRIVATE_KEY_P8" ]]; then
-            echo "Missing Developer ID / notarization repository secrets; refusing to build a public release." >&2
-            exit 1
+            echo "Developer ID / notarization repository secrets not configured; falling back to ad-hoc signed open-source build."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           keychain_path="$RUNNER_TEMP/traylet-signing.keychain-db"
           keychain_password="$(openssl rand -hex 24)"
@@ -116,6 +118,7 @@ jobs:
           echo "TRAYLET_NOTARY_KEY_PATH=$notary_key_path" >> "$GITHUB_ENV"
           echo "TRAYLET_NOTARY_KEY_ID=$NOTARY_KEY_ID" >> "$GITHUB_ENV"
           echo "TRAYLET_NOTARY_ISSUER_ID=$NOTARY_ISSUER_ID" >> "$GITHUB_ENV"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Package app
         run: scripts/package/package-ci.sh
@@ -133,11 +136,13 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Create GitHub prerelease
+      - name: Create GitHub release
         if: steps.resolve.outputs.mode == 'release-signed' || steps.resolve.outputs.mode == 'release-preview'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          BUILD_MODE: ${{ steps.resolve.outputs.mode }}
+          SIGNED_NOTARIZED: ${{ steps.signing.outputs.signed || 'false' }}
           TAG_NAME: ${{ steps.resolve.outputs.tag_name }}
           RELEASE_NOTE: ${{ steps.resolve.outputs.release_note }}
         run: |
@@ -145,18 +150,31 @@ jobs:
             echo "Release already exists for $TAG_NAME; refusing to replace it."
             exit 1
           fi
+          effective_note="$RELEASE_NOTE"
+          if [[ "$BUILD_MODE" == "release-signed" ]]; then
+            if [[ "$SIGNED_NOTARIZED" == "true" ]]; then
+              effective_note="已使用 Developer ID 签名并完成 Apple 公证。"
+            else
+              effective_note="正式版本（开源未公证包）：未使用 Developer ID 签名，也未经过 Apple 公证，首次打开可能被 macOS Gatekeeper 拦截。请在访达中按住 Control 键右键点击 Traylet.app 选择「打开」，或执行 \`xattr -cr /Applications/Traylet.app\`。"
+            fi
+          elif [[ -z "$effective_note" ]]; then
+            effective_note="预览版本：未使用 Developer ID 签名，也未经过 Apple 公证，系统可能提示应用无法验证或已损坏。适合愿意自行排查的开发者，普通用户请等待正式签名版。"
+          fi
           {
-            printf '%s\n\n' "$RELEASE_NOTE"
+            printf '%s\n\n' "$effective_note"
             printf '安装：下载 ZIP 后解压得到 `Traylet.app`，拖入「应用程序」文件夹。首次启动后，屏幕捕获与辅助功能需在「系统设置 → 隐私与安全性」中按提示授权。\n\n'
-            printf '未公证预览包首次打开提示：若系统拦截，可在访达中按住 Control 键右键点击应用选择「打开」，或执行 `xattr -cr /Applications/Traylet.app`。\n\n'
+            if [[ "$SIGNED_NOTARIZED" != "true" ]]; then
+              printf '未公证安装包首次打开提示：若系统拦截，可在访达中按住 Control 键右键点击应用选择「打开」，或执行 `xattr -cr /Applications/Traylet.app`。\n\n'
+            fi
             printf '自动更新：应用内「设置 → 关于」支持自动检查 GitHub Releases 更新并校验 SHA-256。\n\n'
             printf '校验：`shasum -a 256 -c Traylet-macos-arm64-*.zip.sha256`\n'
             printf '\n也可以直接从源码构建：`scripts/package/build-from-source.sh`\n'
           } > "$RUNNER_TEMP/release-notes.md"
+          release_flags=(--verify-tag --notes-file "$RUNNER_TEMP/release-notes.md" --title "Traylet $TAG_NAME")
+          if [[ "$BUILD_MODE" == "release-preview" || "$TAG_NAME" == *-beta.* || "$TAG_NAME" == *-preview ]]; then
+            release_flags+=(--prerelease)
+          fi
           gh release create "$TAG_NAME" \
             build/ci-artifacts/Traylet-macos-arm64-*/*.zip \
             build/ci-artifacts/Traylet-macos-arm64-*/*.sha256 \
-            --verify-tag \
-            --prerelease \
-            --notes-file "$RUNNER_TEMP/release-notes.md" \
-            --title "Traylet $TAG_NAME"
+            "${release_flags[@]}"

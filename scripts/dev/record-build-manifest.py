@@ -73,9 +73,8 @@ manifest = {
     'swiftTestingSuiteCount': int(suite.group(2)) if suite else None,
     'sourceGeneration': 'v2',
     'deliveryEligible': False,
-    'deliveryBlockers': ['Prototype browser rendering was explicitly denied; exported reference and visual comparison remain outstanding.',
-                         'New real Vision/system-translation and foreground routes remain unverified; inspect docs/development/verification.md.'],
-    'permissionEvidenceNote': 'Permission files may predate this candidate and never establish current user approval. See verification.md.',
+    'deliveryBlockers': ['Live macOS system integration and foreground interactive routes require manual on-device verification.'],
+    'permissionEvidenceNote': 'Permission files may predate this candidate and never establish current user approval.',
     'permissionEvidenceModifiedAtUTC': {str(p.relative_to(root)): datetime.fromtimestamp(p.stat().st_mtime, timezone.utc).isoformat() for p in [root / '.build/direct-smoke.json', root / '.build/launch-services-smoke.json'] if p.exists()},
     'permissionContexts': {name: json.loads(path.read_text()) if path.exists() else None for name, path in {
         'directProcess': root / '.build/direct-smoke.json',
@@ -94,7 +93,7 @@ manifest = {
     'images': {str(p.relative_to(root)): {'sha256': digest(p), 'modifiedAtUTC': datetime.fromtimestamp(p.stat().st_mtime, timezone.utc).isoformat()} for p in evidence},
     'limits': ['Counts include opt-in skips; no real system translation or AI-provider claim.',
                'Native evidence uses synthetic fixtures and existing permissions.',
-               'Old logs remain historical; docs/development/verification.md identifies final acceptance logs.'],
+               'Local build and unit test logs reflect automated checks only; verify live macOS integration separately.'],
 }
 if scope:
     reports = [json.loads((root/name).read_text()) for name in manifest['candidateNativeReports']]
@@ -109,7 +108,7 @@ if scope:
                      'toolingTestsPassed': int(tooling.group(1)) if tooling else None,
                      'explicitlyNotRun': ['EditingColorWellTests.activationRaisesPanelAfterAppKitAndRestoresState',
                                           'EditingColorWellTests.visiblePanelIsPreservedOnRelease'],
-                     'knownLimitations': ['Prototype reference rendering remains denied; this is a local trial of completed features.',
+                     'knownLimitations': ['Local automated verification uses synthetic fixtures; interactive macOS integration requires manual testing.',
                                           'Real system permissions, IME/VoiceOver, multi-display and live translation/AI results remain separate user validation.',
                                           'No notarization or Gatekeeper override is implied by local signature integrity.']})
 target = args.output

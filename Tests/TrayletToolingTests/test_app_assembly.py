@@ -51,11 +51,13 @@ class AppAssemblyTests(unittest.TestCase):
         # An exact version tag maps to the signed channel; a -preview tag to preview.
         self.assertIn('"$version") mode="release-signed"', shared)
         self.assertIn('"$version-preview") mode="release-preview"', shared)
-        # The preview channel skips the notarization gate: Developer ID signing
-        # runs only in the signed mode.
+        # Signed mode attempts Developer ID setup and falls back to ad-hoc when secrets are absent.
         self.assertIn("steps.resolve.outputs.mode == 'release-signed'", shared)
-        # The preview release must be labelled as unsigned.
+        self.assertIn('signed=false', shared)
+        self.assertIn('正式版本（开源未公证包）', shared)
+        # Unsigned releases and preview builds must be labelled clearly, and --prerelease is gated.
         self.assertIn('未使用 Developer ID 签名', shared)
+        self.assertIn('*-beta.*', shared)
         # Release publishing runs directly in the macOS job without an extra runner roundtrip.
         self.assertNotIn('publish-release:', shared)
         self.assertIn('uses: actions/cache@v4', shared)
