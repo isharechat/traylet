@@ -281,6 +281,148 @@ import Testing
         await feature.shutdownAndWait()
     }
 
+    @Test func backgroundCopyWhileDismissedDoesNotPopUpDetailPanel() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traylet-clipboard-bg-copy-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = NSApplication.shared
+        var mainPresentations = 0
+        var detailPresentations = 0
+        var detailDismissals = 0
+        let source = MemoryClipboardSource()
+        let feature = ClipboardFeature(
+            directory: directory,
+            source: source,
+            writer: MemoryClipboardWriter(),
+            presentWindow: {
+                mainPresentations += 1
+                $0.orderFront(nil)
+            },
+            dismissWindow: { $0.orderOut(nil) },
+            presentDetailWindow: {
+                detailPresentations += 1
+                $0.orderFront(nil)
+            },
+            dismissDetailWindow: {
+                detailDismissals += 1
+                $0.orderOut(nil)
+            }
+        )
+        await feature.start(poll: false)
+        source.value = .init(generation: 1, items: [.text("initial selection")], application: "test.app")
+        await feature.controller.refresh()
+        let firstID = try #require(feature.controller.entries.first?.id)
+
+        feature.present()
+        feature.controller.selectedID = firstID
+        try await Task.sleep(for: .milliseconds(30))
+
+        let mainPanel = try #require(feature.mainPanelForTesting)
+        let detailPanel = try #require(feature.detailPanelForTesting)
+        #expect(feature.isPresented)
+        #expect(mainPresentations == 1)
+        #expect(detailPresentations >= 1)
+        #expect(mainPanel.isVisible)
+        #expect(detailPanel.isVisible)
+        #expect(detailPanel.parent === mainPanel)
+
+        feature.dismiss()
+        #expect(!feature.isPresented)
+        #expect(!mainPanel.isVisible)
+        #expect(!detailPanel.isVisible)
+        #expect(detailPanel.parent == nil)
+        #expect(feature.controller.selectedID == firstID)
+
+        let presentationsAfterDismiss = detailPresentations
+        let dismissalsAfterDismiss = detailDismissals
+        source.value = .init(generation: 2, items: [.text("copied on secondary display")], application: "test.app")
+        await feature.controller.refresh()
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(feature.controller.entries.compactMap(\.plainText) == ["copied on secondary display", "initial selection"])
+        #expect(mainPresentations == 1)
+        #expect(detailPresentations == presentationsAfterDismiss)
+        #expect(detailDismissals >= dismissalsAfterDismiss)
+        #expect(!mainPanel.isVisible)
+        #expect(!detailPanel.isVisible)
+        #expect(detailPanel.parent == nil)
+
+        feature.present()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(feature.isPresented)
+        #expect(mainPresentations == 2)
+        #expect(detailPresentations > presentationsAfterDismiss)
+        #expect(mainPanel.isVisible)
+        #expect(detailPanel.isVisible)
+        #expect(detailPanel.parent === mainPanel)
+
+        await feature.shutdownAndWait()
+    }
+
+    @Test func presentPositionsMainAndDetailPanelsOnActiveScreenAcrossDisplays() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("traylet-clipboard-multiscreen-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        _ = NSApplication.shared
+
+        let primary = ClipboardFeature.ScreenGeometry(
+            frame: NSRect(x: 0, y: 0, width: 1920, height: 1080),
+            visibleFrame: NSRect(x: 0, y: 40, width: 1920, height: 1015)
+        )
+        let rightSecondary = ClipboardFeature.ScreenGeometry(
+            frame: NSRect(x: 1920, y: 0, width: 2560, height: 1440),
+            visibleFrame: NSRect(x: 1920, y: 0, width: 2560, height: 1415)
+        )
+        let leftSecondary = ClipboardFeature.ScreenGeometry(
+            frame: NSRect(x: -1920, y: 0, width: 1920, height: 1080),
+            visibleFrame: NSRect(x: -1920, y: 0, width: 1920, height: 1055)
+        )
+
+        let pointer = ClipboardTestPointer(location: NSPoint(x: 3200, y: 720))
+        let source = MemoryClipboardSource()
+        let feature = ClipboardFeature(
+            directory: directory,
+            source: source,
+            writer: MemoryClipboardWriter(),
+            presentWindow: { _ in },
+            dismissWindow: { _ in },
+            screens: { [primary, rightSecondary, leftSecondary] },
+            mouseLocation: { pointer.location },
+            fallbackScreen: { primary }
+        )
+        await feature.start(poll: false)
+        source.value = .init(generation: 1, items: [.text("multi screen entry")], application: "test.app")
+        await feature.controller.refresh()
+        feature.controller.selectedID = try #require(feature.controller.entries.first?.id)
+
+        feature.present()
+        let mainPanel = try #require(feature.mainPanelForTesting)
+        let detailPanel = try #require(feature.detailPanelForTesting)
+        #expect(mainPanel.collectionBehavior == [.moveToActiveSpace, .fullScreenAuxiliary])
+        #expect(detailPanel.collectionBehavior == [.moveToActiveSpace, .fullScreenAuxiliary])
+        #expect(rightSecondary.visibleFrame.contains(mainPanel.frame))
+        #expect(rightSecondary.visibleFrame.contains(detailPanel.frame))
+
+        let customOrigin = NSPoint(x: 2100, y: 200)
+        mainPanel.setFrameOrigin(customOrigin)
+        feature.dismiss()
+        feature.present()
+        #expect(mainPanel.frame.origin == customOrigin)
+        #expect(rightSecondary.visibleFrame.contains(detailPanel.frame))
+
+        feature.dismiss()
+        pointer.location = NSPoint(x: 960, y: 540)
+        feature.present()
+        #expect(primary.visibleFrame.contains(mainPanel.frame))
+        #expect(primary.visibleFrame.contains(detailPanel.frame))
+
+        feature.dismiss()
+        pointer.location = NSPoint(x: -960, y: 540)
+        feature.present()
+        #expect(leftSecondary.visibleFrame.contains(mainPanel.frame))
+        #expect(leftSecondary.visibleFrame.contains(detailPanel.frame))
+
+        await feature.shutdownAndWait()
+    }
+
     @Test func clipboardStorageCopyRemovesEncryptionWording() {
         #expect(English.strings["历史始终保存在本机"] == "History is always saved locally")
         #expect(English.strings["按设置的数量与期限清理。"] == "Pruned by the configured count and retention period.")
@@ -317,3 +459,8 @@ import Testing
 }
 
 @MainActor final class ClipboardTestClock { var now = Date(timeIntervalSince1970: 1_000_000) }
+
+@MainActor final class ClipboardTestPointer {
+    var location: NSPoint
+    init(location: NSPoint) { self.location = location }
+}

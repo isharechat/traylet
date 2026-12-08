@@ -23,9 +23,39 @@ import UniformTypeIdentifiers
     var canTranslateText: (() -> Bool)?
     var onTranslateText: ((String) -> Bool)?
     var openURL: (URL) -> Bool = { NSWorkspace.shared.open($0) }
+    struct ScreenGeometry: Equatable {
+        let frame: NSRect
+        let visibleFrame: NSRect
+    }
+    static func systemScreens() -> [ScreenGeometry] {
+        NSScreen.screens.map { ScreenGeometry(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+    }
+    static func systemFallbackScreen() -> ScreenGeometry? {
+        (NSScreen.main ?? NSScreen.screens.first).map { ScreenGeometry(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+    }
+    static func centeredOrigin(for size: NSSize, in visibleFrame: NSRect) -> NSPoint {
+        let raw = NSPoint(
+            x: visibleFrame.minX + floor((visibleFrame.width - size.width) / 2),
+            y: visibleFrame.minY + floor((visibleFrame.height - size.height) / 2)
+        )
+        return clampedOrigin(for: raw, size: size, in: visibleFrame)
+    }
+    static func clampedOrigin(for origin: NSPoint, size: NSSize, in visibleFrame: NSRect) -> NSPoint {
+        let maxX = max(visibleFrame.minX, visibleFrame.maxX - size.width)
+        let maxY = max(visibleFrame.minY, visibleFrame.maxY - size.height)
+        return NSPoint(
+            x: min(max(origin.x, visibleFrame.minX), maxX),
+            y: min(max(origin.y, visibleFrame.minY), maxY)
+        )
+    }
     private var imageObservations: Set<AnyCancellable> = []
     private let presentWindow: (NSPanel) -> Void
     private let dismissWindow: (NSPanel) -> Void
+    private let presentDetailWindow: (NSPanel) -> Void
+    private let dismissDetailWindow: (NSPanel) -> Void
+    private let screens: @MainActor () -> [ScreenGeometry]
+    private let mouseLocation: @MainActor () -> NSPoint
+    private let fallbackScreen: @MainActor () -> ScreenGeometry?
     private weak var searchField: NSTextField?
     private var wantsSearchFocus = false
     private var panel: NSPanel?
@@ -39,6 +69,7 @@ import UniformTypeIdentifiers
     var hasOutsideClickMonitorsForTesting: Bool { globalClickMonitor != nil && localClickMonitor != nil }
     private var syncingPanelSize = false
     @Published private(set) var isWindowFocused = false
+    private(set) var isPresented = false
     private(set) var renderedDetailID: UUID?
     private let preferences: Task<Void, Never>
     private var pendingMutations: [UUID: Task<Void, Never>] = [:]
@@ -47,12 +78,19 @@ import UniformTypeIdentifiers
     init(directory: URL, source: (any ClipboardSource)? = nil, writer: (any ClipboardWriting)? = nil, archive: (any ClipboardArchiving)? = nil, clock: @escaping () -> Date = Date.init,
          imageEditing: ClipboardImageEditing = ClipboardImageEditing(), autoStart: Bool = false,
          presentWindow: @escaping (NSPanel) -> Void = { FloatingWindow.presentPanel($0) },
-         dismissWindow: @escaping (NSPanel) -> Void = { $0.orderOut(nil) }) {
+         dismissWindow: @escaping (NSPanel) -> Void = { $0.orderOut(nil) },
+         presentDetailWindow: @escaping (NSPanel) -> Void = { $0.orderFront(nil) },
+         dismissDetailWindow: @escaping (NSPanel) -> Void = { $0.orderOut(nil) },
+         screens: @escaping @MainActor () -> [ScreenGeometry] = ClipboardFeature.systemScreens,
+         mouseLocation: @escaping @MainActor () -> NSPoint = { NSEvent.mouseLocation },
+         fallbackScreen: @escaping @MainActor () -> ScreenGeometry? = ClipboardFeature.systemFallbackScreen) {
         let controller = ClipboardController(source: source ?? ClipboardNativeSource(), writer: writer ?? ClipboardNativeWriter(), archive: archive ?? ClipboardArchive(directory: directory), clock: clock)
         self.controller = controller
         self.imageEditing = imageEditing
         self.storageDirectory = directory
         self.presentWindow = presentWindow; self.dismissWindow = dismissWindow
+        self.presentDetailWindow = presentDetailWindow; self.dismissDetailWindow = dismissDetailWindow
+        self.screens = screens; self.mouseLocation = mouseLocation; self.fallbackScreen = fallbackScreen
         preferences = Task { await controller.loadPreferences() }
         controller.$query.removeDuplicates().dropFirst().sink { [weak imageEditing] _ in imageEditing?.cancel() }.store(in: &imageObservations)
         controller.$favoritesOnly.removeDuplicates().dropFirst().sink { [weak imageEditing] _ in imageEditing?.cancel() }.store(in: &imageObservations)
@@ -91,6 +129,7 @@ import UniformTypeIdentifiers
         guard !dismissing else { return }
         dismissing = true
         defer { dismissing = false }
+        isPresented = false
         removeOutsideClickMonitors()
         imageEditing.cancel()
         hideDetailPanel()
@@ -185,17 +224,20 @@ import UniformTypeIdentifiers
         return task
     }
     func present() {
+        guard !shuttingDown else { return }
         wantsSearchFocus = true
+        let createdNewPanel = panel == nil
         if panel == nil {
             let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: Self.windowWidth, height: Self.windowHeight), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
             window.title = L("剪贴板"); window.minSize = NSSize(width: Self.minimumWidth, height: Self.minimumHeight)
             window.isReleasedWhenClosed = false
+            window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
             backing = GlassWindowBacking(window: window, content: GlassWindowBacking.hostingView(ClipboardFeatureView(feature: self), fullBleed: true), fullBleedTitlebar: true)
             for button: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
                 window.standardWindowButton(button)?.isHidden = true
             }
             window.isMovableByWindowBackground = true
-            window.center(); panel = window
+            panel = window
             observations.append(FloatingWindow.hideOnResignKey(
                 window,
                 canHide: { [weak self] in self?.canDismissOnResignKey() ?? true }
@@ -214,7 +256,7 @@ import UniformTypeIdentifiers
                 guard let self, let window, !self.syncingPanelSize else { return }
                 if self.detailPanel?.parent === window,
                    self.detailPanel?.isVisible == true,
-                   let screen = window.screen ?? NSScreen.main,
+                   let screen = self.screen(for: window.frame, preferredWindow: window),
                    let detailFrame = self.detailPanel?.frame,
                    screen.visibleFrame.contains(detailFrame) {
                     return
@@ -234,6 +276,8 @@ import UniformTypeIdentifiers
         refreshTitle()
         ensureDetailPanel()
         if let panel {
+            positionPanelForPresentation(panel, newlyCreated: createdNewPanel)
+            isPresented = true
             panel.contentView?.layoutSubtreeIfNeeded()
             presentWindow(panel)
             isWindowFocused = true
@@ -262,6 +306,7 @@ import UniformTypeIdentifiers
         window.becomesKeyOnlyIfNeeded = true
         window.hasShadow = true
         window.isReleasedWhenClosed = false
+        window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         let hosting = GlassWindowBacking.hostingView(AnyView(EmptyView()), fullBleed: true)
         detailBacking = GlassWindowBacking(window: window, content: hosting, fullBleedTitlebar: true)
         for button: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
@@ -290,7 +335,17 @@ import UniformTypeIdentifiers
     }
     /// The full content lives in a companion popup instead of the list window.
     private func syncDetailPanel() {
-        guard !shuttingDown, let entry = controller.selectedEntry else {
+        guard !shuttingDown else {
+            renderedDetailID = nil
+            hideDetailPanel()
+            return
+        }
+        guard isPresented else {
+            if controller.selectedEntry == nil { renderedDetailID = nil }
+            hideDetailPanel()
+            return
+        }
+        guard let entry = controller.selectedEntry else {
             renderedDetailID = nil
             hideDetailPanel()
             return
@@ -305,18 +360,85 @@ import UniformTypeIdentifiers
         }
         syncingPanelSize = false
         positionDetailPanel()
-        if let panel, let detailPanel, detailPanel.parent !== panel {
-            panel.addChildWindow(detailPanel, ordered: .above)
+        if let panel, let detailPanel {
+            if panel.isVisible {
+                if detailPanel.parent !== panel {
+                    panel.addChildWindow(detailPanel, ordered: .above)
+                }
+                presentDetailWindow(detailPanel)
+            } else {
+                if detailPanel.parent === panel {
+                    panel.removeChildWindow(detailPanel)
+                }
+                dismissDetailWindow(detailPanel)
+            }
         }
-        detailPanel?.orderFront(nil)
     }
     private func hideDetailPanel() {
-        detailPanel?.orderOut(nil)
+        if let panel, let detailPanel, detailPanel.parent === panel {
+            panel.removeChildWindow(detailPanel)
+        }
+        if let detailPanel {
+            dismissDetailWindow(detailPanel)
+        }
     }
     private var allPanels: [NSPanel] { [panel, detailPanel].compactMap { $0 } }
     private var hasBlockingSheetOrModal: Bool { allPanels.contains { $0.attachedSheet != nil } || NSApp.modalWindow != nil }
     private func refreshWindowFocus() {
         isWindowFocused = allPanels.contains(where: \.isKeyWindow)
+    }
+    private func activeScreen() -> ScreenGeometry? {
+        let available = screens()
+        let pointer = mouseLocation()
+        return available.first(where: { NSMouseInRect(pointer, $0.frame, false) })
+            ?? available.first(where: { $0.frame.contains(pointer) })
+            ?? fallbackScreen()
+            ?? available.first
+    }
+    private func screen(for rect: NSRect, preferredWindow: NSWindow? = nil) -> ScreenGeometry? {
+        let available = screens()
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        if let containing = available.first(where: { $0.frame.contains(center) }) {
+            return containing
+        }
+        var bestScreen: ScreenGeometry?
+        var bestArea: CGFloat = 0
+        for candidate in available {
+            let intersection = candidate.frame.intersection(rect)
+            guard !intersection.isNull else { continue }
+            let area = intersection.width * intersection.height
+            if area > bestArea {
+                bestArea = area
+                bestScreen = candidate
+            }
+        }
+        if let bestScreen { return bestScreen }
+        if let windowScreen = preferredWindow?.screen {
+            return ScreenGeometry(frame: windowScreen.frame, visibleFrame: windowScreen.visibleFrame)
+        }
+        return fallbackScreen() ?? available.first
+    }
+    private func positionPanelForPresentation(_ panel: NSPanel, newlyCreated: Bool) {
+        guard let target = activeScreen() else {
+            if newlyCreated { panel.center() }
+            return
+        }
+        let current = panel.frame
+        let center = NSPoint(x: current.midX, y: current.midY)
+        let origin: NSPoint
+        if newlyCreated || !target.frame.contains(center) {
+            origin = Self.centeredOrigin(for: current.size, in: target.visibleFrame)
+        } else {
+            origin = Self.clampedOrigin(for: current.origin, size: current.size, in: target.visibleFrame)
+        }
+        let targetFrame = NSRect(origin: origin, size: current.size)
+        guard panel.frame != targetFrame else { return }
+        if let detailPanel, detailPanel.parent === panel {
+            panel.removeChildWindow(detailPanel)
+        }
+        syncingPanelSize = true
+        defer { syncingPanelSize = false }
+        panel.setFrame(targetFrame, display: false)
     }
     /// Places the detail popup to the right of the list window at the same size, falling back to the left when the right edge has no room.
     private func positionDetailPanel() {
@@ -325,7 +447,7 @@ import UniformTypeIdentifiers
         let mainFrame = panel.frame
         let size = mainFrame.size
         var origin = NSPoint(x: mainFrame.maxX + gap, y: mainFrame.minY)
-        if let screen = panel.screen ?? NSScreen.main {
+        if let screen = screen(for: mainFrame, preferredWindow: panel) {
             let visible = screen.visibleFrame
             if mainFrame.maxX + gap + size.width > visible.maxX {
                 origin.x = mainFrame.minX - gap - size.width
@@ -347,7 +469,7 @@ import UniformTypeIdentifiers
             let top = mainFrame.maxY
             mainFrame.size = targetSize
             mainFrame.origin.y = top - targetSize.height
-            if let screen = panel.screen ?? NSScreen.main {
+            if let screen = screen(for: mainFrame, preferredWindow: panel) {
                 let visible = screen.visibleFrame
                 mainFrame.origin.x = min(max(mainFrame.origin.x, visible.minX), max(visible.minX, visible.maxX - mainFrame.width))
                 mainFrame.origin.y = min(max(mainFrame.origin.y, visible.minY), max(visible.minY, visible.maxY - mainFrame.height))
@@ -431,7 +553,8 @@ import UniformTypeIdentifiers
         if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor); self.globalClickMonitor = nil }
     }
     private func beginShutdown() {
-        shuttingDown = true; removeOutsideClickMonitors(); imageEditing.cancel(); controller.stop()
+        shuttingDown = true; isPresented = false; removeOutsideClickMonitors(); imageEditing.cancel(); controller.stop()
+        hideDetailPanel()
         detailPanel?.close(); panel?.close()
     }
     func shutdown() { beginShutdown(); Task { await awaitPendingMutations(); await controller.shutdown() } }
