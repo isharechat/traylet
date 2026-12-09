@@ -8,8 +8,91 @@ import Foundation
 import ScreenCaptureKit
 import TrayletCore
 
-/// Live native driver backed by a persistent ScreenCaptureKit SCStream (excluding Traylet's own windows)
-/// with SIMD BGRA->RGBA channel permutation and smooth synthetic CGEvent scroll wheel injection.
+/// Pure state machine governing adaptive 3-tier scroll delivery and monotonic degradation.
+struct ScrollStrategyController: Equatable, Sendable {
+    private(set) var mode: ScrollDeliveryMode
+    private(set) var hasObservedProgressInCurrentMode: Bool = false
+    private(set) var consecutiveProbeFailures: Int = 0
+    let canUseAccessibility: Bool
+    let canUseTargetedEvent: Bool
+    var accessibilityStepDelta: Double?
+    var lastAppliedAXDelta: Double?
+
+    init(canUseAccessibility: Bool, canUseTargetedEvent: Bool, initialAXStepDelta: Double? = nil) {
+        self.canUseAccessibility = canUseAccessibility
+        self.canUseTargetedEvent = canUseTargetedEvent
+        self.accessibilityStepDelta = initialAXStepDelta
+        if canUseAccessibility {
+            self.mode = .accessibility
+        } else if canUseTargetedEvent {
+            self.mode = .targetedEvent
+        } else {
+            self.mode = .foregroundHID
+        }
+    }
+
+    static func initialAXStepDelta(
+        viewportHeight: Double,
+        contentHeight: Double?,
+        thumbRatio: Double?,
+        desiredLogicalMove: Double
+    ) -> Double? {
+        if let contentHeight, contentHeight > viewportHeight + 4 {
+            return max(0.0005, min(0.35, desiredLogicalMove / (contentHeight - viewportHeight)))
+        }
+        if let thumbRatio, thumbRatio > 0.005, thumbRatio < 0.98 {
+            let scaled = (desiredLogicalMove / max(1, viewportHeight)) * thumbRatio / (1.0 - thumbRatio)
+            return max(0.0005, min(0.35, scaled))
+        }
+        return nil
+    }
+
+    /// Evaluates the frame outcome produced by the previous scroll step. Returns `true` if the strategy degraded.
+    mutating func recordScrollResult(_ result: ScrollAppendResult, expectedPixelHeight: Int) -> Bool {
+        switch result {
+        case .accepted(let newRows, _):
+            hasObservedProgressInCurrentMode = true
+            consecutiveProbeFailures = 0
+            if mode == .accessibility, newRows > 0, let lastDelta = lastAppliedAXDelta, lastDelta > 0 {
+                let targetRows = max(32.0, Double(expectedPixelHeight) * 0.35)
+                accessibilityStepDelta = max(0.0002, min(0.45, lastDelta * (targetRows / Double(newRows))))
+            }
+            return false
+        case .duplicate:
+            if hasObservedProgressInCurrentMode {
+                return false
+            }
+            consecutiveProbeFailures += 1
+            if mode == .accessibility, consecutiveProbeFailures >= 1 {
+                return degrade()
+            }
+            if mode == .targetedEvent, consecutiveProbeFailures >= 2 {
+                return degrade()
+            }
+            return false
+        }
+    }
+
+    mutating func degrade() -> Bool {
+        let next: ScrollDeliveryMode
+        switch mode {
+        case .accessibility:
+            next = canUseTargetedEvent ? .targetedEvent : .foregroundHID
+        case .targetedEvent:
+            next = .foregroundHID
+        case .foregroundHID:
+            return false
+        }
+        mode = next
+        hasObservedProgressInCurrentMode = false
+        consecutiveProbeFailures = 0
+        lastAppliedAXDelta = nil
+        return true
+    }
+}
+
+/// Live native driver backed by a window-scoped or display ScreenCaptureKit SCStream
+/// with SIMD BGRA->RGBA channel permutation and adaptive 3-tier non-intrusive scroll delivery.
 final class NativeScrollCaptureDriver: ScrollCaptureDriving, @unchecked Sendable {
     private let stateLock = NSLock()
     private let outputQueue = DispatchQueue(label: "traylet.scroll.stream", qos: .userInteractive)
@@ -24,6 +107,8 @@ final class NativeScrollCaptureDriver: ScrollCaptureDriving, @unchecked Sendable
     private var cachedScreenFrame: CGRect = .zero
     private var screenChanged = true
     private var screenObserver: NSObjectProtocol?
+    private var strategy: ScrollStrategyController?
+    private var axScrollBar: AXUIElement?
 
     deinit {
         let (stream, sink, observer) = stateLock.withLock {
@@ -35,6 +120,8 @@ final class NativeScrollCaptureDriver: ScrollCaptureDriving, @unchecked Sendable
             self.sink = nil
             lastConvertedBuffer = nil
             screenObserver = nil
+            strategy = nil
+            axScrollBar = nil
             return result
         }
         if let observer {
@@ -148,6 +235,8 @@ final class NativeScrollCaptureDriver: ScrollCaptureDriving, @unchecked Sendable
             lastConvertedBuffer = nil
             screenChanged = true
             screenObserver = nil
+            strategy = nil
+            axScrollBar = nil
             return result
         }
         if let observer {
@@ -156,6 +245,30 @@ final class NativeScrollCaptureDriver: ScrollCaptureDriving, @unchecked Sendable
         sink?.invalidate()
         if let stream {
             try? await stream.stopCapture()
+        }
+    }
+
+    func currentDeliveryMode() async -> ScrollDeliveryMode {
+        stateLock.withLock {
+            if let strategy {
+                return strategy.mode
+            }
+            if let target = activeTarget, target.targetWindow != nil {
+                return .targetedEvent
+            }
+            return .foregroundHID
+        }
+    }
+
+    func reportScrollResult(_ result: ScrollAppendResult, expected: ScrollTargetStamp) async -> Bool {
+        stateLock.withLock {
+            guard var currentStrategy = strategy else { return false }
+            let degraded = currentStrategy.recordScrollResult(result, expectedPixelHeight: expected.pixelHeight)
+            strategy = currentStrategy
+            if degraded, currentStrategy.mode != .accessibility {
+                axScrollBar = nil
+            }
+            return degraded
         }
     }
 
@@ -170,9 +283,19 @@ final class NativeScrollCaptureDriver: ScrollCaptureDriving, @unchecked Sendable
             throw FeatureIssue.unavailable("目标屏幕已断开，请重试。")
         }
 
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let ownApps = content.applications.filter { $0.processID == pid }
-        let filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+        let filter: SCContentFilter
+        let usingSingleWindow: Bool
+        if let targetWin = expected.targetWindow,
+           targetWin.coversSelection(expected.logicalFrame),
+           let scWindow = content.windows.first(where: { $0.windowID == targetWin.windowID }) {
+            filter = SCContentFilter(display: display, including: [scWindow])
+            usingSingleWindow = true
+        } else {
+            let pid = ProcessInfo.processInfo.processIdentifier
+            let ownApps = content.applications.filter { $0.processID == pid }
+            filter = SCContentFilter(display: display, excludingApplications: ownApps, exceptingWindows: [])
+            usingSingleWindow = false
+        }
 
         // Map AppKit global logical rect into display-local top-left logical coordinates.
         let localX = expected.logicalFrame.minX - screenFrame.minX
@@ -184,6 +307,9 @@ final class NativeScrollCaptureDriver: ScrollCaptureDriving, @unchecked Sendable
         configuration.width = expected.pixelWidth
         configuration.height = expected.pixelHeight
         configuration.showsCursor = false
+        if usingSingleWindow {
+            configuration.ignoreShadowsDisplay = true
+        }
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.colorSpaceName = CGColorSpace.sRGB
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 30)
@@ -233,6 +359,104 @@ final class NativeScrollCaptureDriver: ScrollCaptureDriving, @unchecked Sendable
             Self.quartzPoint(forAppKitPoint: CGPoint(x: expected.logicalFrame.midX, y: expected.logicalFrame.midY))
         }
 
+        let needsInit = stateLock.withLock { strategy == nil }
+        if needsInit {
+            let discovered = Self.discoverAXScrollBar(at: center, expected: expected, direction: direction)
+            stateLock.withLock {
+                if strategy == nil {
+                    strategy = ScrollStrategyController(
+                        canUseAccessibility: discovered != nil,
+                        canUseTargetedEvent: expected.targetWindow != nil,
+                        initialAXStepDelta: discovered?.initialStepDelta
+                    )
+                    axScrollBar = discovered?.scrollBar
+                }
+            }
+        }
+
+        let currentMode = stateLock.withLock { strategy?.mode ?? .foregroundHID }
+
+        if currentMode == .accessibility {
+            let axOutcome = attemptAXScroll(direction: direction)
+            if axOutcome == .applied || axOutcome == .atBoundaryWithProgress {
+                return
+            }
+        }
+
+        let modeAfterAX = stateLock.withLock { strategy?.mode ?? .foregroundHID }
+        if modeAfterAX == .targetedEvent {
+            if let targetPID = expected.targetWindow?.ownerPID {
+                try await postScrollBurst(
+                    direction: direction,
+                    expected: expected,
+                    centerQuartz: center,
+                    targetPID: targetPID
+                )
+                return
+            }
+            stateLock.withLock {
+                _ = strategy?.degrade()
+            }
+        }
+
+        try await postForegroundHIDScroll(direction: direction, expected: expected, centerQuartz: center)
+    }
+
+    private enum AXAttemptOutcome {
+        case applied
+        case atBoundaryWithProgress
+        case unavailableOrFailed
+    }
+
+    private func attemptAXScroll(direction: ScrollDirection) -> AXAttemptOutcome {
+        let (bar, stepDelta, hasProgress): (AXUIElement?, Double, Bool) = stateLock.withLock {
+            (axScrollBar, strategy?.accessibilityStepDelta ?? 0.03, strategy?.hasObservedProgressInCurrentMode ?? false)
+        }
+        guard let bar, let currentValue = Self.readDoubleAttribute(bar, attribute: kAXValueAttribute) else {
+            stateLock.withLock {
+                if let current = strategy, !current.hasObservedProgressInCurrentMode {
+                    _ = strategy?.degrade()
+                    axScrollBar = nil
+                }
+            }
+            return .unavailableOrFailed
+        }
+
+        let next = max(0.0, min(1.0, currentValue + (direction == .down ? stepDelta : -stepDelta)))
+        let appliedDelta = abs(next - currentValue)
+        if appliedDelta < 1e-6 {
+            if hasProgress {
+                return .atBoundaryWithProgress
+            }
+            stateLock.withLock {
+                _ = strategy?.degrade()
+                axScrollBar = nil
+            }
+            return .unavailableOrFailed
+        }
+
+        let status = AXUIElementSetAttributeValue(bar, kAXValueAttribute as CFString, NSNumber(value: next))
+        if status == .success {
+            stateLock.withLock {
+                strategy?.lastAppliedAXDelta = appliedDelta
+            }
+            return .applied
+        }
+
+        stateLock.withLock {
+            if let current = strategy, !current.hasObservedProgressInCurrentMode {
+                _ = strategy?.degrade()
+                axScrollBar = nil
+            }
+        }
+        return .unavailableOrFailed
+    }
+
+    private func postForegroundHIDScroll(
+        direction: ScrollDirection,
+        expected: ScrollTargetStamp,
+        centerQuartz: CGPoint
+    ) async throws {
         let shouldWarp: Bool = stateLock.withLock {
             if !initialWarpDone {
                 initialWarpDone = true
@@ -241,10 +465,18 @@ final class NativeScrollCaptureDriver: ScrollCaptureDriving, @unchecked Sendable
             return false
         }
         if shouldWarp {
-            CGWarpMouseCursorPosition(center)
+            CGWarpMouseCursorPosition(centerQuartz)
             try await Task.sleep(nanoseconds: 25_000_000)
         }
+        try await postScrollBurst(direction: direction, expected: expected, centerQuartz: centerQuartz, targetPID: nil)
+    }
 
+    private func postScrollBurst(
+        direction: ScrollDirection,
+        expected: ScrollTargetStamp,
+        centerQuartz: CGPoint,
+        targetPID: pid_t?
+    ) async throws {
         // Aim for ~36% of viewport height per cycle, divided into 6 fine pixel steps for fluid scrolling.
         let totalPixels = max(100, min(460, Int((expected.logicalFrame.height * 0.36).rounded())))
         let steps = 6
@@ -261,12 +493,153 @@ final class NativeScrollCaptureDriver: ScrollCaptureDriving, @unchecked Sendable
                 wheel2: 0,
                 wheel3: 0
             ) else { continue }
-            event.location = center
-            event.post(tap: .cgSessionEventTap)
+            event.location = centerQuartz
+            if let targetPID {
+                event.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(targetPID))
+                event.postToPid(targetPID)
+            } else {
+                event.post(tap: .cgSessionEventTap)
+            }
             if index < steps - 1 {
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
         }
+    }
+
+    private static func discoverAXScrollBar(
+        at centerQuartz: CGPoint,
+        expected: ScrollTargetStamp,
+        direction: ScrollDirection
+    ) -> (scrollBar: AXUIElement, initialStepDelta: Double)? {
+        let rootElement: AXUIElement
+        if let targetPID = expected.targetWindow?.ownerPID {
+            rootElement = AXUIElementCreateApplication(targetPID)
+        } else {
+            rootElement = AXUIElementCreateSystemWide()
+        }
+        AXUIElementSetMessagingTimeout(rootElement, 0.15)
+
+        var hitValue: AXUIElement?
+        var hitStatus = AXUIElementCopyElementAtPosition(
+            rootElement,
+            Float(centerQuartz.x),
+            Float(centerQuartz.y),
+            &hitValue
+        )
+        if hitStatus != .success, expected.targetWindow != nil {
+            let systemWide = AXUIElementCreateSystemWide()
+            AXUIElementSetMessagingTimeout(systemWide, 0.15)
+            hitStatus = AXUIElementCopyElementAtPosition(
+                systemWide,
+                Float(centerQuartz.x),
+                Float(centerQuartz.y),
+                &hitValue
+            )
+        }
+        guard hitStatus == .success, let hitElement = hitValue else { return nil }
+        if let targetPID = expected.targetWindow?.ownerPID {
+            var hitPID: pid_t = 0
+            if AXUIElementGetPid(hitElement, &hitPID) == .success, hitPID != targetPID {
+                return nil
+            }
+        }
+
+        var current: AXUIElement? = hitElement
+        for _ in 0..<24 {
+            guard let node = current else { break }
+            AXUIElementSetMessagingTimeout(node, 0.15)
+            if let scrollBar = copyAXElementAttribute(node, attribute: kAXVerticalScrollBarAttribute) {
+                AXUIElementSetMessagingTimeout(scrollBar, 0.15)
+                var settable = DarwinBoolean(false)
+                if AXUIElementIsAttributeSettable(scrollBar, kAXValueAttribute as CFString, &settable) == .success,
+                   settable.boolValue,
+                   let currentValue = readDoubleAttribute(scrollBar, attribute: kAXValueAttribute) {
+                    if (direction == .down && currentValue >= 0.999) || (direction == .up && currentValue <= 0.001) {
+                        return nil
+                    }
+                    let viewportHeight = Double(copyCGSizeAttribute(node, attribute: kAXSizeAttribute)?.height ?? expected.logicalFrame.height)
+                    let contentHeight = firstAXContentHeight(in: node)
+                    let thumbRatio = scrollThumbRatio(for: scrollBar)
+                    let desiredMove = max(60.0, min(460.0, Double(expected.logicalFrame.height) * 0.35))
+                    guard let stepDelta = ScrollStrategyController.initialAXStepDelta(
+                        viewportHeight: viewportHeight,
+                        contentHeight: contentHeight,
+                        thumbRatio: thumbRatio,
+                        desiredLogicalMove: desiredMove
+                    ) else {
+                        return nil
+                    }
+                    return (scrollBar, stepDelta)
+                }
+            }
+            current = copyAXElementAttribute(node, attribute: kAXParentAttribute)
+        }
+        return nil
+    }
+
+    private static func copyAXElementAttribute(_ element: AXUIElement, attribute: String) -> AXUIElement? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+              let value,
+              CFGetTypeID(value) == AXUIElementGetTypeID() else {
+            return nil
+        }
+        return (value as! AXUIElement)
+    }
+
+    private static func readDoubleAttribute(_ element: AXUIElement, attribute: String) -> Double? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+              let number = value as? NSNumber else {
+            return nil
+        }
+        return number.doubleValue
+    }
+
+    private static func copyCGSizeAttribute(_ element: AXUIElement, attribute: String) -> CGSize? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success,
+              let value,
+              CFGetTypeID(value) == AXValueGetTypeID() else {
+            return nil
+        }
+        var size = CGSize.zero
+        guard AXValueGetValue(value as! AXValue, .cgSize, &size) else { return nil }
+        return size
+    }
+
+    private static func firstAXContentHeight(in scrollArea: AXUIElement) -> Double? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(scrollArea, kAXContentsAttribute as CFString, &value) == .success,
+              let children = value as? [AXUIElement],
+              let first = children.first else {
+            return nil
+        }
+        AXUIElementSetMessagingTimeout(first, 0.15)
+        guard let size = copyCGSizeAttribute(first, attribute: kAXSizeAttribute) else { return nil }
+        return Double(size.height)
+    }
+
+    private static func scrollThumbRatio(for scrollBar: AXUIElement) -> Double? {
+        guard let barSize = copyCGSizeAttribute(scrollBar, attribute: kAXSizeAttribute), barSize.height > 1 else {
+            return nil
+        }
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(scrollBar, kAXChildrenAttribute as CFString, &value) == .success,
+              let children = value as? [AXUIElement] else {
+            return nil
+        }
+        for child in children {
+            AXUIElementSetMessagingTimeout(child, 0.15)
+            var roleRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString, &roleRef) == .success,
+               (roleRef as? String) == (kAXValueIndicatorRole as String),
+               let thumbSize = copyCGSizeAttribute(child, attribute: kAXSizeAttribute),
+               thumbSize.height > 0 {
+                return Double(thumbSize.height / barSize.height)
+            }
+        }
+        return nil
     }
 
     static func quartzPoint(forAppKitPoint point: CGPoint) -> CGPoint {

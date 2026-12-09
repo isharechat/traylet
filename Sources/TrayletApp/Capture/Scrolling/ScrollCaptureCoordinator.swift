@@ -111,9 +111,12 @@ struct ScrollCaptureResult: @unchecked Sendable {
     private let requestAccessibilityPermission: @MainActor () -> Void
     private let userDefaults: UserDefaults
     private let escapeHotKey: any EscapeHotKeyRegistering
+    private let resolveTargetWindow: @MainActor (CGRect, CGFloat) -> ScrollTargetWindow?
     private let overlay = ScrollSelectionOverlay()
 
     var overlayForTesting: ScrollSelectionOverlay { overlay }
+    var isForegroundFallbackActiveForTesting: Bool { foregroundFallbackActive }
+    var stopsOnMouseClickForTesting: Bool { activeCaptureStopOnMouseClick }
 
     private static let lastChoiceDefaultsKey = "traylet.scrollCapture.lastChoice"
 
@@ -128,6 +131,9 @@ struct ScrollCaptureResult: @unchecked Sendable {
     private var targetScale: CGFloat = 2
     private var geometryRevision: UInt64 = 1
     private var pendingFinishAction: ScrollFinishAction = .edit
+    private var foregroundFallbackActive = false
+    private var activeCaptureStopOnMouseClick = false
+    private var activeCaptureGlobalFinishKeys = false
     private var completion: ((Result<ScrollCaptureResult, any Error>) -> Void)?
 
     init(
@@ -136,7 +142,10 @@ struct ScrollCaptureResult: @unchecked Sendable {
         checkAccessibilityPermission: @escaping @MainActor () -> Bool = { AccessibilitySelectedText.isTrusted },
         requestAccessibilityPermission: @escaping @MainActor () -> Void = { AccessibilitySelectedText.requestTrust() },
         userDefaults: UserDefaults = .standard,
-        escapeHotKey: any EscapeHotKeyRegistering = CarbonEscapeHotKey()
+        escapeHotKey: any EscapeHotKeyRegistering = CarbonEscapeHotKey(),
+        resolveTargetWindow: @escaping @MainActor (CGRect, CGFloat) -> ScrollTargetWindow? = { selection, primaryHeight in
+            ScrollWindowDetector.targetWindow(forSelectionAppKit: selection, primaryScreenHeight: primaryHeight)
+        }
     ) {
         self.driverFactory = driverFactory
         self.checkScreenPermission = checkScreenPermission
@@ -144,6 +153,7 @@ struct ScrollCaptureResult: @unchecked Sendable {
         self.requestAccessibilityPermission = requestAccessibilityPermission
         self.userDefaults = userDefaults
         self.escapeHotKey = escapeHotKey
+        self.resolveTargetWindow = resolveTargetWindow
     }
 
     func preferredInitialChoice() -> ScrollModeChoice {
@@ -179,6 +189,9 @@ struct ScrollCaptureResult: @unchecked Sendable {
         self.completion = completion
         self.geometryRevision &+= 1
         self.pendingFinishAction = .edit
+        self.foregroundFallbackActive = false
+        self.activeCaptureStopOnMouseClick = false
+        self.activeCaptureGlobalFinishKeys = false
 
         let initialChoice = preferredInitialChoice()
 
@@ -243,6 +256,14 @@ struct ScrollCaptureResult: @unchecked Sendable {
         overlay.model.choice = choice
         pendingFinishAction = .edit
 
+        let primaryHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
+            ?? NSScreen.main?.frame.height
+            ?? targetScreenFrame.height
+        let targetWindow = resolveTargetWindow(selectionAppKit, primaryHeight)
+        let startsForegroundHID = choice.captureMode == .auto && targetWindow == nil
+        let activateTargetNow = choice.captureMode == .manual || startsForegroundHID
+        foregroundFallbackActive = startsForegroundHID
+
         let stamp = ScrollTargetStamp(
             targetID: UUID(),
             geometryRevision: geometryRevision,
@@ -250,7 +271,8 @@ struct ScrollCaptureResult: @unchecked Sendable {
             pixelHeight: pixelHeight,
             logicalFrame: selectionAppKit,
             displayID: targetDisplayID,
-            backingScaleFactor: targetScale
+            backingScaleFactor: targetScale,
+            targetWindow: targetWindow
         )
 
         var stitchConfig = ScrollStitchConfiguration()
@@ -271,9 +293,9 @@ struct ScrollCaptureResult: @unchecked Sendable {
         self.session = session
 
         observations.removeAll()
-        Publishers.CombineLatest(session.$state, session.$previewThumbnail)
+        Publishers.CombineLatest3(session.$state, session.$previewThumbnail, session.$deliveryMode)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self, weak session] state, thumbnail in
+            .sink { [weak self, weak session] state, thumbnail, deliveryMode in
                 guard let self, let session, self.session === session else { return }
                 let s = state.progress.stitching
                 self.overlay.updateProgress(
@@ -282,17 +304,23 @@ struct ScrollCaptureResult: @unchecked Sendable {
                     frames: state.progress.capturedFrames,
                     waitingForLazyLoad: choice.captureMode == .auto && state.progress.consecutiveDuplicates >= 2,
                     manualMismatchWarning: session.manualMismatchWarning,
+                    deliveryMode: deliveryMode,
                     thumbnail: thumbnail
                 )
+                if choice.captureMode == .auto, deliveryMode == .foregroundHID, !self.foregroundFallbackActive {
+                    self.foregroundFallbackActive = true
+                    self.installCaptureMonitors(stopOnMouseClick: true, globalFinishKeys: true)
+                    self.activateTargetApplication(targetPID: targetWindow?.ownerPID)
+                }
             }
             .store(in: &observations)
 
         overlay.enterCapturingMode(forGlobalSelection: selectionAppKit)
-        installCaptureMonitors(mode: choice.captureMode)
+        installCaptureMonitors(stopOnMouseClick: startsForegroundHID, globalFinishKeys: activateTargetNow)
 
-        // Reactivate the target window before the first scroll event so it accepts scroll wheels cleanly.
-        if let previousApp, previousApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            previousApp.activate()
+        // Only force-activate the target app for manual scrolling or foreground HID fallback.
+        if activateTargetNow {
+            activateTargetApplication(targetPID: targetWindow?.ownerPID)
         }
 
         do {
@@ -302,6 +330,17 @@ struct ScrollCaptureResult: @unchecked Sendable {
             }
         } catch {
             self.finishWith(.failure(error))
+        }
+    }
+
+    private func activateTargetApplication(targetPID: pid_t?) {
+        let ownPID = ProcessInfo.processInfo.processIdentifier
+        if let targetPID, targetPID != ownPID, let app = NSRunningApplication(processIdentifier: targetPID) {
+            app.activate()
+            return
+        }
+        if let previousApp, previousApp.processIdentifier != ownPID {
+            previousApp.activate()
         }
     }
 
@@ -323,25 +362,30 @@ struct ScrollCaptureResult: @unchecked Sendable {
         }
     }
 
-    private func installCaptureMonitors(mode: ScrollCaptureMode) {
+    private func installCaptureMonitors(stopOnMouseClick: Bool, globalFinishKeys: Bool) {
         removeMonitors()
-        let mask: NSEvent.EventTypeMask = mode == .auto ? [.keyDown, .leftMouseDown, .rightMouseDown] : [.keyDown]
+        activeCaptureStopOnMouseClick = stopOnMouseClick
+        activeCaptureGlobalFinishKeys = globalFinishKeys
+        let mask: NSEvent.EventTypeMask = stopOnMouseClick ? [.keyDown, .leftMouseDown, .rightMouseDown] : [.keyDown]
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            (self?.handleCaptureEvent(event) ?? false) ? nil : event
+            (self?.handleCaptureEvent(event, isGlobal: false) ?? false) ? nil : event
         }
         globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
             MainActor.assumeIsolated {
-                _ = self?.handleCaptureEvent(event)
+                _ = self?.handleCaptureEvent(event, isGlobal: true)
             }
         }
     }
 
-    private func handleCaptureEvent(_ event: NSEvent) -> Bool {
+    private func handleCaptureEvent(_ event: NSEvent, isGlobal: Bool) -> Bool {
         guard isBusy else { return false }
         if event.type == .keyDown {
             if event.keyCode == 53 { // Esc
                 cancel()
                 return true
+            }
+            guard !isGlobal || activeCaptureGlobalFinishKeys else {
+                return false
             }
             if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
                 finish(action: .edit)
@@ -357,7 +401,7 @@ struct ScrollCaptureResult: @unchecked Sendable {
             }
             return false
         }
-        if event.type == .leftMouseDown || event.type == .rightMouseDown {
+        if activeCaptureStopOnMouseClick, event.type == .leftMouseDown || event.type == .rightMouseDown {
             let screenPoint = NSEvent.mouseLocation
             if overlay.hudContains(screenPoint: screenPoint) {
                 return false
@@ -422,6 +466,9 @@ struct ScrollCaptureResult: @unchecked Sendable {
         session = nil
         overlay.close()
         isBusy = false
+        foregroundFallbackActive = false
+        activeCaptureStopOnMouseClick = false
+        activeCaptureGlobalFinishKeys = false
         let callback = completion
         completion = nil
         previousApp = nil

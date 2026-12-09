@@ -53,6 +53,7 @@ struct ScrollCaptureState: Sendable {
     @Published private(set) var state = ScrollCaptureState()
     @Published private(set) var previewThumbnail: CGImage?
     @Published private(set) var manualMismatchWarning = false
+    @Published private(set) var deliveryMode: ScrollDeliveryMode? = nil
     private let driver: any ScrollCaptureDriving
     private let waitForDeadline: @Sendable (UInt64) async throws -> Void
     private let waitBetweenSteps: @Sendable (UInt64) async throws -> Void
@@ -94,6 +95,7 @@ struct ScrollCaptureState: Sendable {
         self.completion = completion
         previewThumbnail = nil
         manualMismatchWarning = false
+        deliveryMode = nil
         state = ScrollCaptureState(runID: id, phase: .capturing)
 
         if let maxDuration = request.maximumDurationNanoseconds {
@@ -105,6 +107,7 @@ struct ScrollCaptureState: Sendable {
 
         work = Task { [weak self, driver, waitBetweenSteps, nowNanoseconds] in
             var lastProgressTimestamp = nowNanoseconds()
+            var awaitingScrollFeedback = false
             do {
                 while self?.mayContinue(id) == true, !Task.isCancelled {
                     self?.setPhase(.capturing, id: id)
@@ -119,7 +122,7 @@ struct ScrollCaptureState: Sendable {
                     self?.receivedFrame(id)
                     let outcome = try await worker.append(sample.pixels, isManual: request.mode == .manual)
                     guard self?.mayContinue(id) == true, !Task.isCancelled else { return }
-                    let duplicates = self?.matched(
+                    var duplicates = self?.matched(
                         outcome.result,
                         progress: outcome.progress,
                         thumbnail: outcome.thumbnail,
@@ -129,6 +132,19 @@ struct ScrollCaptureState: Sendable {
 
                     if case .accepted = outcome.result {
                         lastProgressTimestamp = nowNanoseconds()
+                    }
+
+                    if request.mode == .auto && awaitingScrollFeedback {
+                        awaitingScrollFeedback = false
+                        let degraded = await driver.reportScrollResult(outcome.result, expected: request.target)
+                        guard self?.mayContinue(id) == true, !Task.isCancelled else { return }
+                        let mode = await driver.currentDeliveryMode()
+                        self?.setDeliveryMode(mode, id: id)
+                        if degraded {
+                            self?.resetDuplicatesForStrategySwitch(id)
+                            lastProgressTimestamp = nowNanoseconds()
+                            duplicates = 0
+                        }
                     }
 
                     // Manual mode is strictly controlled by the user from start to finish: never auto-stop on idle or duplicates.
@@ -153,6 +169,9 @@ struct ScrollCaptureState: Sendable {
                             self?.setPhase(.scrolling, id: id)
                             try await driver.scroll(request.stitching.direction, expected: request.target)
                             guard self?.mayContinue(id) == true, !Task.isCancelled else { return }
+                            awaitingScrollFeedback = true
+                            let mode = await driver.currentDeliveryMode()
+                            self?.setDeliveryMode(mode, id: id)
                         }
                         let sleepNs = duplicates > 0 ? max(request.intervalNanoseconds, request.autoDuplicatePauseNanoseconds) : request.intervalNanoseconds
                         if sleepNs > 0 { try await waitBetweenSteps(sleepNs) }
@@ -184,6 +203,16 @@ struct ScrollCaptureState: Sendable {
 
     private func setPhase(_ phase: ScrollCapturePhase, id: UUID) {
         if mayContinue(id) { state.phase = phase }
+    }
+
+    private func setDeliveryMode(_ mode: ScrollDeliveryMode, id: UUID) {
+        guard mayContinue(id), deliveryMode != mode else { return }
+        deliveryMode = mode
+    }
+
+    private func resetDuplicatesForStrategySwitch(_ id: UUID) {
+        guard mayContinue(id) else { return }
+        state.progress.consecutiveDuplicates = 0
     }
 
     private func receivedFrame(_ id: UUID) {

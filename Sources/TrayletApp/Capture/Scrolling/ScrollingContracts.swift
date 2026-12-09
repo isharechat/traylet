@@ -83,6 +83,29 @@ struct ScrollStitchProgress: Equatable, Sendable {
     var detectedFooterRows = 0
 }
 
+/// Frontmost window matching the selected capture region, enabling window-scoped capture and targeted scroll events.
+struct ScrollTargetWindow: Equatable, Sendable {
+    let windowID: CGWindowID
+    let ownerPID: pid_t
+    let frameAppKit: CGRect
+    let frameQuartz: CGRect
+
+    func coversSelection(_ selectionAppKit: CGRect, tolerance: CGFloat = 2) -> Bool {
+        frameAppKit.insetBy(dx: -tolerance, dy: -tolerance).contains(selectionAppKit)
+    }
+}
+
+/// Active scroll delivery strategy, ordered from least intrusive (zero pointer/focus impact) to foreground HID fallback.
+enum ScrollDeliveryMode: String, Equatable, Sendable {
+    case accessibility
+    case targetedEvent
+    case foregroundHID
+
+    var requiresForegroundPointer: Bool {
+        self == .foregroundHID
+    }
+}
+
 /// Adapter-issued identity/geometry snapshot.
 struct ScrollTargetStamp: Equatable, Sendable {
     let targetID: UUID
@@ -92,6 +115,7 @@ struct ScrollTargetStamp: Equatable, Sendable {
     let logicalFrame: CGRect
     let displayID: CGDirectDisplayID
     let backingScaleFactor: CGFloat
+    let targetWindow: ScrollTargetWindow?
 
     init(
         targetID: UUID,
@@ -100,7 +124,8 @@ struct ScrollTargetStamp: Equatable, Sendable {
         pixelHeight: Int,
         logicalFrame: CGRect = .zero,
         displayID: CGDirectDisplayID = 0,
-        backingScaleFactor: CGFloat = 2
+        backingScaleFactor: CGFloat = 2,
+        targetWindow: ScrollTargetWindow? = nil
     ) {
         self.targetID = targetID
         self.geometryRevision = geometryRevision
@@ -109,6 +134,7 @@ struct ScrollTargetStamp: Equatable, Sendable {
         self.logicalFrame = logicalFrame
         self.displayID = displayID
         self.backingScaleFactor = backingScaleFactor
+        self.targetWindow = targetWindow
     }
 }
 
@@ -120,9 +146,13 @@ struct ScrollCapturedFrame: Sendable {
 protocol ScrollCaptureDriving: Sendable {
     func capture(expected: ScrollTargetStamp) async throws -> ScrollCapturedFrame
     func scroll(_ direction: ScrollDirection, expected: ScrollTargetStamp) async throws
+    func reportScrollResult(_ result: ScrollAppendResult, expected: ScrollTargetStamp) async -> Bool
+    func currentDeliveryMode() async -> ScrollDeliveryMode
     func stop() async
 }
 
 extension ScrollCaptureDriving {
+    func reportScrollResult(_ result: ScrollAppendResult, expected: ScrollTargetStamp) async -> Bool { false }
+    func currentDeliveryMode() async -> ScrollDeliveryMode { .accessibility }
     func stop() async {}
 }

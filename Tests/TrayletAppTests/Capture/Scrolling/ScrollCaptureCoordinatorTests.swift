@@ -404,6 +404,168 @@ import TrayletCore
         }
     }
 
+    @Test func windowDetectorMatchesTargetWindowAndChecksSelectionCoverage() throws {
+        let ownPID: pid_t = 100
+        func entry(
+            pid: pid_t = 200,
+            windowID: UInt32 = 42,
+            layer: Int = 0,
+            alpha: Double = 1.0,
+            bounds: CGRect
+        ) -> [String: Any] {
+            [
+                kCGWindowOwnerPID as String: NSNumber(value: pid),
+                kCGWindowNumber as String: NSNumber(value: windowID),
+                kCGWindowLayer as String: NSNumber(value: layer),
+                kCGWindowAlpha as String: NSNumber(value: alpha),
+                kCGWindowBounds as String: bounds.dictionaryRepresentation
+            ]
+        }
+
+        // Primary screen height = 900; Quartz rect (100, 120, 600, 400) -> AppKit (100, 380, 600, 400)
+        let selectionInside = CGRect(x: 140, y: 400, width: 300, height: 250)
+        let matched = try #require(ScrollWindowDetector.matchWindowEntry(
+            entry(windowID: 77, bounds: CGRect(x: 100, y: 120, width: 600, height: 400)),
+            selectionAppKit: selectionInside,
+            primaryScreenHeight: 900,
+            ownPID: ownPID
+        ))
+        #expect(matched.windowID == 77)
+        #expect(matched.ownerPID == 200)
+        #expect(matched.frameAppKit == CGRect(x: 100, y: 380, width: 600, height: 400))
+        #expect(matched.coversSelection(selectionInside))
+        #expect(!matched.coversSelection(CGRect(x: 50, y: 400, width: 300, height: 250)))
+
+        #expect(ScrollWindowDetector.matchWindowEntry(
+            entry(pid: ownPID, bounds: CGRect(x: 100, y: 120, width: 600, height: 400)),
+            selectionAppKit: selectionInside,
+            primaryScreenHeight: 900,
+            ownPID: ownPID
+        ) == nil)
+        #expect(ScrollWindowDetector.matchWindowEntry(
+            entry(layer: 3, bounds: CGRect(x: 100, y: 120, width: 600, height: 400)),
+            selectionAppKit: selectionInside,
+            primaryScreenHeight: 900,
+            ownPID: ownPID
+        ) == nil)
+        #expect(ScrollWindowDetector.matchWindowEntry(
+            entry(alpha: 0.02, bounds: CGRect(x: 100, y: 120, width: 600, height: 400)),
+            selectionAppKit: selectionInside,
+            primaryScreenHeight: 900,
+            ownPID: ownPID
+        ) == nil)
+    }
+
+    @Test func strategyControllerSelectsInitialTierCalibratesAXAndDegradesMonotonically() throws {
+        #expect(ScrollStrategyController(canUseAccessibility: true, canUseTargetedEvent: true).mode == .accessibility)
+        #expect(ScrollStrategyController(canUseAccessibility: false, canUseTargetedEvent: true).mode == .targetedEvent)
+        #expect(ScrollStrategyController(canUseAccessibility: false, canUseTargetedEvent: false).mode == .foregroundHID)
+
+        let byContent = try #require(ScrollStrategyController.initialAXStepDelta(
+            viewportHeight: 500,
+            contentHeight: 2500,
+            thumbRatio: nil,
+            desiredLogicalMove: 200
+        ))
+        #expect(abs(byContent - 0.1) < 0.0001)
+
+        let byThumb = try #require(ScrollStrategyController.initialAXStepDelta(
+            viewportHeight: 500,
+            contentHeight: nil,
+            thumbRatio: 0.2,
+            desiredLogicalMove: 200
+        ))
+        #expect(abs(byThumb - 0.1) < 0.0001)
+        #expect(ScrollStrategyController.initialAXStepDelta(
+            viewportHeight: 500,
+            contentHeight: 500,
+            thumbRatio: 0.99,
+            desiredLogicalMove: 200
+        ) == nil)
+
+        var controller = ScrollStrategyController(
+            canUseAccessibility: true,
+            canUseTargetedEvent: true,
+            initialAXStepDelta: 0.05
+        )
+        controller.lastAppliedAXDelta = 0.05
+        let degradedAfterAccept = controller.recordScrollResult(.accepted(newRows: 100, overlapRows: 200), expectedPixelHeight: 1000)
+        #expect(!degradedAfterAccept)
+        #expect(abs((controller.accessibilityStepDelta ?? 0) - 0.175) < 0.0001)
+        // Once progress was observed in the current mode, reaching bottom duplicates must not degrade.
+        let degradedAfterBottom = controller.recordScrollResult(.duplicate, expectedPixelHeight: 1000)
+        #expect(!degradedAfterBottom)
+        #expect(controller.mode == .accessibility)
+
+        var degrading = ScrollStrategyController(canUseAccessibility: true, canUseTargetedEvent: true, initialAXStepDelta: 0.05)
+        let axFailed = degrading.recordScrollResult(.duplicate, expectedPixelHeight: 1000)
+        #expect(axFailed)
+        #expect(degrading.mode == .targetedEvent)
+        let targetedFirstFail = degrading.recordScrollResult(.duplicate, expectedPixelHeight: 1000)
+        #expect(!targetedFirstFail)
+        #expect(degrading.mode == .targetedEvent)
+        let targetedSecondFail = degrading.recordScrollResult(.duplicate, expectedPixelHeight: 1000)
+        #expect(targetedSecondFail)
+        #expect(degrading.mode == .foregroundHID)
+        let hidFurtherFail = degrading.recordScrollResult(.duplicate, expectedPixelHeight: 1000)
+        #expect(!hidFurtherFail)
+        #expect(degrading.mode == .foregroundHID)
+    }
+
+    @Test func coordinatorAvoidsMouseHijackInTargetedModeAndTransitionsOnForegroundFallback() async throws {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.screens.first else { return }
+
+        let targetWindow = ScrollTargetWindow(
+            windowID: 99,
+            ownerPID: 999999,
+            frameAppKit: screen.frame,
+            frameQuartz: CGRect(x: 0, y: 0, width: screen.frame.width, height: screen.frame.height)
+        )
+        let driver = DegradingCoordinatorDriver()
+        let coordinator = ScrollCaptureCoordinator(
+            driverFactory: { driver },
+            checkScreenPermission: { true },
+            checkAccessibilityPermission: { true },
+            escapeHotKey: MockEscapeHotKey(),
+            resolveTargetWindow: { _, _ in targetWindow }
+        )
+
+        var result: Result<ScrollCaptureResult, any Error>?
+        try #require(coordinator.begin(on: screen, previousApp: nil) { result = $0 })
+        defer { coordinator.cancel() }
+
+        let selection = CGRect(
+            x: screen.frame.minX + 100,
+            y: screen.frame.minY + 100,
+            width: 200,
+            height: 200
+        )
+        coordinator.overlayForTesting.onStartCapture?(selection, .autoDown)
+
+        // Initially in targetedEvent mode: must NOT install click-to-stop or activate foreground fallback.
+        #expect(!coordinator.stopsOnMouseClickForTesting)
+        #expect(!coordinator.isForegroundFallbackActiveForTesting)
+
+        await driver.releaseToForegroundFallback()
+        for _ in 0..<200 {
+            if coordinator.isForegroundFallbackActiveForTesting { break }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+
+        #expect(coordinator.isForegroundFallbackActiveForTesting)
+        #expect(coordinator.stopsOnMouseClickForTesting)
+        #expect(coordinator.overlayForTesting.model.deliveryMode == .foregroundHID)
+
+        coordinator.cancel()
+        #expect(!coordinator.isBusy)
+        if case .failure(let error) = result, case FeatureIssue.cancelled = error {
+            // Expected cleanup
+        } else {
+            Issue.record("Expected cancelled result on coordinator.cancel()")
+        }
+    }
+
     private func makeMouseEvent(
         _ type: NSEvent.EventType,
         at viewPoint: CGPoint,
@@ -468,4 +630,40 @@ private actor HeldCoordinatorDriver: ScrollCaptureDriving {
     }
 
     func scroll(_ direction: ScrollDirection, expected: ScrollTargetStamp) async throws {}
+}
+
+private actor DegradingCoordinatorDriver: ScrollCaptureDriving {
+    private var mode: ScrollDeliveryMode = .targetedEvent
+    private var probeFailures = 0
+    private var allowFailureProceed = false
+
+    func capture(expected: ScrollTargetStamp) async throws -> ScrollCapturedFrame {
+        let count = expected.pixelWidth * expected.pixelHeight * 4
+        let pixels = try ScrollPixelBuffer(width: expected.pixelWidth, height: expected.pixelHeight, rgba: Data(repeating: 120, count: count))
+        return ScrollCapturedFrame(target: expected, pixels: pixels)
+    }
+
+    func scroll(_ direction: ScrollDirection, expected: ScrollTargetStamp) async throws {
+        if !allowFailureProceed {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+    }
+
+    func releaseToForegroundFallback() {
+        allowFailureProceed = true
+    }
+
+    func reportScrollResult(_ result: ScrollAppendResult, expected: ScrollTargetStamp) async -> Bool {
+        guard allowFailureProceed, case .duplicate = result else { return false }
+        probeFailures += 1
+        if mode == .targetedEvent && probeFailures >= 2 {
+            mode = .foregroundHID
+            return true
+        }
+        return false
+    }
+
+    func currentDeliveryMode() async -> ScrollDeliveryMode {
+        mode
+    }
 }

@@ -68,6 +68,7 @@ enum English {
         "完成并直接复制到剪贴板 (⌘C)": "Finish and copy directly to clipboard (⌘C)",
         "完成并打开标注编辑器 (Return)": "Finish and open annotation editor (Return)",
         "放弃并取消 (Esc)": "Discard and cancel (Esc)",
+        "前台滚动": "Foreground",
         "无法打开滚动截图编辑器，请重试。": "Unable to open the scrolling capture editor. Please try again.",
         "无法完成滚动截图，请检查权限并重试。": "Unable to complete scrolling capture. Check permissions and try again.",
         "目标窗口或屏幕缩放已变化，请重新截图。": "The target window or display scale changed. Capture again.",

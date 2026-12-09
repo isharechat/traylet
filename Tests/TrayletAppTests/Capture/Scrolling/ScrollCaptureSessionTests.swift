@@ -135,6 +135,29 @@ import Testing
         #expect(outcome.image?.height == 50)
     }
 
+    @Test func autoModeDegradesStrategyOnDuplicateFeedbackWithoutPrematureStop() async throws {
+        let driver = AdaptiveMockDriver(
+            axFrames: [try makePatternFrame(offset: 0), try makePatternFrame(offset: 0)],
+            targetedFrames: [try makePatternFrame(offset: 10), try makePatternFrame(offset: 20), try makePatternFrame(offset: 20)]
+        )
+        let sut = ScrollCaptureSession(driver: driver, waitBetweenSteps: { _ in })
+        let target = ScrollTargetStamp(targetID: UUID(), geometryRevision: 1, pixelWidth: 16, pixelHeight: 30)
+        var request = ScrollCaptureRequest(target: target, mode: .auto)
+        request.stitching.minimumOverlapRows = 8
+        request.stitching.detectStickyBands = false
+        request.stitching.ignoreHorizontalMargins = false
+        request.duplicateLimit = 2
+
+        var outcomes: [ScrollCaptureOutcome] = []
+        try #require(sut.start(request) { outcomes.append($0) })
+        await waitUntil { !sut.state.isBusy }
+
+        let outcome = try #require(outcomes.first)
+        #expect(sut.deliveryMode == .targetedEvent)
+        #expect(outcome.reason == .noProgress)
+        #expect(outcome.image?.height == 50)
+    }
+
     @Test func finishRetainsStitchedImageWhileCancelDiscardsIt() async throws {
         let driver = SequenceScrollDriver(frames: [
             try makePatternFrame(offset: 0),
@@ -259,5 +282,41 @@ private actor ScrollDeadlineClock {
     func fire(_ index: Int) {
         guard waiting.indices.contains(index), let continuation = waiting[index] else { return }
         waiting[index] = nil; continuation.resume()
+    }
+}
+
+private actor AdaptiveMockDriver: ScrollCaptureDriving {
+    private var axFrames: [ScrollCapturedFrame]
+    private var targetedFrames: [ScrollCapturedFrame]
+    private var mode: ScrollDeliveryMode = .accessibility
+
+    init(axFrames: [ScrollCapturedFrame], targetedFrames: [ScrollCapturedFrame]) {
+        self.axFrames = axFrames
+        self.targetedFrames = targetedFrames
+    }
+
+    func capture(expected: ScrollTargetStamp) async throws -> ScrollCapturedFrame {
+        switch mode {
+        case .accessibility:
+            let next = axFrames.isEmpty ? targetedFrames.last! : axFrames.removeFirst()
+            return ScrollCapturedFrame(target: expected, pixels: next.pixels)
+        case .targetedEvent, .foregroundHID:
+            let next = targetedFrames.count > 1 ? targetedFrames.removeFirst() : targetedFrames[0]
+            return ScrollCapturedFrame(target: expected, pixels: next.pixels)
+        }
+    }
+
+    func scroll(_ direction: ScrollDirection, expected: ScrollTargetStamp) async throws {}
+
+    func reportScrollResult(_ result: ScrollAppendResult, expected: ScrollTargetStamp) async -> Bool {
+        if mode == .accessibility, case .duplicate = result {
+            mode = .targetedEvent
+            return true
+        }
+        return false
+    }
+
+    func currentDeliveryMode() async -> ScrollDeliveryMode {
+        mode
     }
 }

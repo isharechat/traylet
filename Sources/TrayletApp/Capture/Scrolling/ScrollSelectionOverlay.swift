@@ -33,6 +33,7 @@ enum ScrollModeChoice: String, CaseIterable, Identifiable, Equatable {
     @Published var pixelHeight: Int = 0
     @Published var capturedFrames: Int = 0
     @Published var previewThumbnail: CGImage?
+    @Published var deliveryMode: ScrollDeliveryMode? = nil
 }
 
 @MainActor enum ScrollWindowDetector {
@@ -47,6 +48,63 @@ enum ScrollModeChoice: String, CaseIterable, Identifiable, Equatable {
         return list.compactMap {
             convertWindowEntry($0, screenFrame: screenFrame, primaryScreenHeight: primaryScreenHeight, ownPID: ownPID)
         }
+    }
+
+    static func targetWindow(
+        forSelectionAppKit selectionAppKit: CGRect,
+        primaryScreenHeight: CGFloat,
+        ownPID: pid_t = ProcessInfo.processInfo.processIdentifier
+    ) -> ScrollTargetWindow? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return nil
+        }
+        for entry in list {
+            if let matched = matchWindowEntry(
+                entry,
+                selectionAppKit: selectionAppKit,
+                primaryScreenHeight: primaryScreenHeight,
+                ownPID: ownPID
+            ) {
+                return matched
+            }
+        }
+        return nil
+    }
+
+    /// Matches a Quartz window dictionary entry whose AppKit bounds contain `selectionAppKit`'s midpoint.
+    static func matchWindowEntry(
+        _ entry: [String: Any],
+        selectionAppKit: CGRect,
+        primaryScreenHeight: CGFloat,
+        ownPID: pid_t
+    ) -> ScrollTargetWindow? {
+        guard let pidNum = entry[kCGWindowOwnerPID as String] as? NSNumber else { return nil }
+        let pid = pidNum.int32Value
+        guard pid != ownPID else { return nil }
+        guard let windowNum = entry[kCGWindowNumber as String] as? NSNumber else { return nil }
+        let layer = (entry[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+        guard layer == 0 else { return nil }
+        let alpha = (entry[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1.0
+        guard alpha > 0.05 else { return nil }
+        guard let boundsDict = entry[kCGWindowBounds as String] as? NSDictionary,
+              let quartzRect = CGRect(dictionaryRepresentation: boundsDict),
+              quartzRect.width >= 80, quartzRect.height >= 80 else {
+            return nil
+        }
+        let appKitRect = CGRect(
+            x: quartzRect.minX,
+            y: primaryScreenHeight - quartzRect.maxY,
+            width: quartzRect.width,
+            height: quartzRect.height
+        )
+        let center = CGPoint(x: selectionAppKit.midX, y: selectionAppKit.midY)
+        guard appKitRect.contains(center) else { return nil }
+        return ScrollTargetWindow(
+            windowID: CGWindowID(windowNum.uint32Value),
+            ownerPID: pid,
+            frameAppKit: appKitRect,
+            frameQuartz: quartzRect
+        )
     }
 
     /// Converts a Quartz window dictionary entry to flipped local view coordinates on `screenFrame`,
@@ -162,6 +220,7 @@ enum ScrollHUDLayout {
         model.pixelHeight = 0
         model.capturedFrames = 0
         model.previewThumbnail = nil
+        model.deliveryMode = nil
 
         let primaryHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
             ?? NSScreen.main?.frame.height
@@ -264,12 +323,21 @@ enum ScrollHUDLayout {
         return hudPanel.frame.contains(screenPoint)
     }
 
-    func updateProgress(width: Int, height: Int, frames: Int, waitingForLazyLoad: Bool, manualMismatchWarning: Bool = false, thumbnail: CGImage?) {
+    func updateProgress(
+        width: Int,
+        height: Int,
+        frames: Int,
+        waitingForLazyLoad: Bool,
+        manualMismatchWarning: Bool = false,
+        deliveryMode: ScrollDeliveryMode? = nil,
+        thumbnail: CGImage?
+    ) {
         model.pixelWidth = width
         model.pixelHeight = height
         model.capturedFrames = frames
         model.waitingForLazyLoad = waitingForLazyLoad
         model.manualMismatchWarning = manualMismatchWarning
+        model.deliveryMode = deliveryMode
         if let thumbnail { model.previewThumbnail = thumbnail }
     }
 
@@ -937,6 +1005,9 @@ private struct ScrollProgressHUDView: View {
         }
         if model.waitingForLazyLoad {
             return L("等待加载…")
+        }
+        if model.choice.captureMode == .auto, model.deliveryMode == .foregroundHID {
+            return L("前台滚动")
         }
         switch model.choice {
         case .autoDown: return L("自动向下")
