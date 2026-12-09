@@ -81,7 +81,7 @@ import TrayletCore
             guard let event, let pointer else { return OSStatus(eventNotHandledErr) }
             var key = EventHotKeyID()
             let status = GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &key)
-            guard status == noErr else { return status }
+            guard status == noErr, key.signature == 0x54525632 else { return OSStatus(eventNotHandledErr) }
             MainActor.assumeIsolated {
                 Unmanaged<CarbonHotKeys>.fromOpaque(pointer).takeUnretainedValue().onPress?(key.id)
             }

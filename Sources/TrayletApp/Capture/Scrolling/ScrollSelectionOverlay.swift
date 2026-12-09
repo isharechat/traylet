@@ -130,12 +130,18 @@ enum ScrollHUDLayout {
 }
 
 @MainActor final class ScrollSelectionOverlay {
+    static let selectionBackdropColor = NSColor(white: 0, alpha: 0.005)
+    static let selectionCutoutColor = NSColor(white: 0, alpha: 0.005)
+
     private var panel: ScrollOverlayPanel?
     private var canvas: ScrollSelectionCanvasView?
     private var hudPanel: ScrollHUDPanel?
     private var hudBacking: GlassWindowBacking?
     private var screenFrame: CGRect = .zero
     private var screenScale: CGFloat = 2
+
+    var panelForTesting: ScrollOverlayPanel? { panel }
+    var canvasForTesting: ScrollSelectionCanvasView? { canvas }
 
     let model = ScrollOverlayModel()
     var onStartCapture: ((CGRect, ScrollModeChoice) -> Void)?
@@ -201,22 +207,30 @@ enum ScrollHUDLayout {
         window.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         window.hidesOnDeactivate = false
         window.isOpaque = false
-        window.backgroundColor = .clear
+        window.backgroundColor = Self.selectionBackdropColor
         window.hasShadow = false
+        window.ignoresMouseEvents = false
         window.acceptsMouseMovedEvents = true
+        window.onCancel = { [weak self] in
+            self?.onCancel?()
+        }
+        window.setFrame(screen.frame, display: false)
         window.contentView = view
 
         panel = window
         canvas = view
+        NSApp.activate(ignoringOtherApps: true)
+        window.orderFrontRegardless()
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(view)
-        NSApp.activate(ignoringOtherApps: true)
     }
 
     func enterCapturingMode(forGlobalSelection selectionAppKit: CGRect) {
         guard let panel, let canvas else { return }
         model.statusNote = ""
         canvas.setCapturing(true)
+        panel.allowsKeyFocus = false
+        panel.backgroundColor = .clear
         panel.ignoresMouseEvents = true
 
         let hudSize = CGSize(width: 220, height: 324)
@@ -308,9 +322,28 @@ enum ScrollHUDLayout {
     }
 }
 
-private final class ScrollOverlayPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
+final class ScrollOverlayPanel: NSPanel {
+    var allowsKeyFocus = true
+    var onCancel: (() -> Void)?
+
+    override var canBecomeKey: Bool { allowsKeyFocus }
+    override var canBecomeMain: Bool { allowsKeyFocus }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancel?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 {
+            onCancel?()
+            return
+        }
+        super.keyDown(with: event)
+    }
 }
 
 private final class ScrollHUDPanel: NSPanel {
@@ -320,7 +353,7 @@ private final class ScrollHUDPanel: NSPanel {
 
 // MARK: - Selection Canvas
 
-@MainActor private final class ScrollSelectionCanvasView: NSView {
+@MainActor final class ScrollSelectionCanvasView: NSView {
     private enum DragMode {
         case selecting(start: CGPoint, previous: CGRect?, hovered: CGRect?, activated: Bool)
         case moving(CGPoint, CGRect)
@@ -331,8 +364,9 @@ private final class ScrollHUDPanel: NSPanel {
     private let model: ScrollOverlayModel
     private let candidateWindows: [CGRect]
     private(set) var selectionRect: CGRect?
-    private var hoveredWindowRect: CGRect?
+    private(set) var hoveredWindowRect: CGRect?
     private var drag: DragMode?
+    private var lastDragPoint: CGPoint?
     private var isCapturing = false
     private var track: NSTrackingArea?
 
@@ -346,6 +380,16 @@ private final class ScrollHUDPanel: NSPanel {
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { !isCapturing }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { !isCapturing }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard !isCapturing else { return nil }
+        let local = convert(point, from: superview)
+        if !prepBarHost.isHidden, prepBarHost.frame.contains(local) {
+            return super.hitTest(point)
+        }
+        return bounds.contains(local) ? self : nil
+    }
 
     init(frame: CGRect, scale: CGFloat, model: ScrollOverlayModel, candidateWindows: [CGRect] = [], initialPointer: CGPoint? = nil) {
         self.backingScale = scale
@@ -454,18 +498,25 @@ private final class ScrollHUDPanel: NSPanel {
         bounds.fill(using: .copy)
 
         guard let r = selectionRect ?? hoveredWindowRect, r.width > 0, r.height > 0 else { return }
-        NSColor.clear.setFill()
+        ScrollSelectionOverlay.selectionCutoutColor.setFill()
         r.fill(using: .copy)
 
-        NSColor.controlAccentColor.setStroke()
-        let border = NSBezierPath(rect: r)
-        border.lineWidth = 1.5
-        border.stroke()
+        if selectionRect != nil {
+            NSColor.controlAccentColor.setStroke()
+            let border = NSBezierPath(rect: r)
+            border.lineWidth = 2
+            border.stroke()
+        } else {
+            NSColor.controlAccentColor.withAlphaComponent(0.85).setStroke()
+            let border = NSBezierPath(rect: r)
+            border.lineWidth = 1.5
+            border.stroke()
+        }
 
         // Handles (shown only once user has confirmed/created a selection)
         if selectionRect != nil {
             if case .selecting(_, _, _, true) = drag { } else {
-                for (_, p) in handles(for: r) {
+                for (_, p) in clampedHandles(for: r) {
                     let circle = NSBezierPath(ovalIn: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
                     NSColor.white.setFill()
                     circle.fill()
@@ -500,8 +551,9 @@ private final class ScrollHUDPanel: NSPanel {
     override func mouseDown(with event: NSEvent) {
         guard !isCapturing else { return }
         window?.makeFirstResponder(self)
-        let p = convert(event.locationInWindow, from: nil)
+        let p = clampPoint(convert(event.locationInWindow, from: nil))
         if !prepBarHost.isHidden, prepBarHost.frame.contains(p) { return }
+        lastDragPoint = p
 
         if let r = selectionRect {
             if let handle = hitHandle(at: p, in: r), let anchor = handles(for: r).first(where: { $0.0 == handle })?.1 {
@@ -527,8 +579,14 @@ private final class ScrollHUDPanel: NSPanel {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !isCapturing, let drag else { return }
+        guard !isCapturing, drag != nil else { return }
         let p = clampPoint(convert(event.locationInWindow, from: nil))
+        applyDrag(to: p)
+    }
+
+    private func applyDrag(to p: CGPoint) {
+        guard let drag else { return }
+        lastDragPoint = p
         switch drag {
         case .selecting(let start, let previous, let hovered, let activated):
             if !activated && hypot(p.x - start.x, p.y - start.y) < 4 {
@@ -571,6 +629,10 @@ private final class ScrollHUDPanel: NSPanel {
     override func mouseUp(with event: NSEvent) {
         guard !isCapturing else { return }
         let p = clampPoint(convert(event.locationInWindow, from: nil))
+        defer { lastDragPoint = nil }
+        if drag != nil, lastDragPoint != p {
+            applyDrag(to: p)
+        }
         if case .selecting(let start, let previous, let hovered, let activated) = drag {
             let moved = hypot(p.x - start.x, p.y - start.y)
             if !activated || moved < 6 {
@@ -604,6 +666,16 @@ private final class ScrollHUDPanel: NSPanel {
         updateCursor(at: p)
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        guard !isCapturing else { return }
+        updateCursor(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        guard !isCapturing else { return }
+        updateCursor(at: convert(event.locationInWindow, from: nil))
+    }
+
     override func scrollWheel(with event: NSEvent) {
         guard !isCapturing, drag == nil, let r = selectionRect, r.width >= 64, r.height >= 64 else {
             super.scrollWheel(with: event)
@@ -613,6 +685,20 @@ private final class ScrollHUDPanel: NSPanel {
         let dx = abs(event.scrollingDeltaX)
         guard dy >= 1.0, dy >= dx else { return }
         onStart?(.manual)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        guard !isCapturing else { return }
+        onCancel?()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard !isCapturing else { return super.performKeyEquivalent(with: event) }
+        if event.keyCode == 53 {
+            onCancel?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 
     override func keyDown(with event: NSEvent) {
@@ -630,6 +716,14 @@ private final class ScrollHUDPanel: NSPanel {
                 needsLayout = true
             }
             onStart?(nil)
+            return
+        }
+        if selectionRect != nil, [51, 117].contains(event.keyCode),
+           event.modifierFlags.intersection([.command, .control, .option]).isEmpty {
+            selectionRect = nil
+            onSelectionChanged?(nil)
+            needsDisplay = true
+            needsLayout = true
             return
         }
         guard var r = selectionRect else { super.keyDown(with: event); return }
@@ -680,14 +774,43 @@ private final class ScrollHUDPanel: NSPanel {
         EditingDocument.Handle.points(for: r)
     }
 
+    private func clampedHandles(for r: CGRect) -> [(EditingDocument.Handle, CGPoint)] {
+        let minX = min(4, bounds.width)
+        let maxX = max(minX, bounds.width - 4)
+        let minY = min(4, bounds.height)
+        let maxY = max(minY, bounds.height - 4)
+        return handles(for: r).map { handle, p in
+            (handle, CGPoint(x: max(minX, min(maxX, p.x)), y: max(minY, min(maxY, p.y))))
+        }
+    }
+
     private func hitHandle(at p: CGPoint, in r: CGRect) -> EditingDocument.Handle? {
-        handles(for: r).first { hypot($0.1.x - p.x, $0.1.y - p.y) <= 9 }?.0
+        clampedHandles(for: r).enumerated()
+            .filter { hypot($0.element.1.x - p.x, $0.element.1.y - p.y) <= 9 }
+            .min { lhs, rhs in
+                let l = hypot(lhs.element.1.x - p.x, lhs.element.1.y - p.y)
+                let rr = hypot(rhs.element.1.x - p.x, rhs.element.1.y - p.y)
+                return l == rr ? lhs.offset < rhs.offset : l < rr
+            }?.element.0
     }
 
     private func updateCursor(at p: CGPoint) {
         if !prepBarHost.isHidden && prepBarHost.frame.contains(p) {
             NSCursor.arrow.set()
             return
+        }
+        switch drag {
+        case .selecting:
+            NSCursor.crosshair.set()
+            return
+        case .moving:
+            NSCursor.closedHand.set()
+            return
+        case .resizing(let handle, _):
+            handle.resizeCursor.set()
+            return
+        case nil:
+            break
         }
         guard let r = selectionRect else {
             NSCursor.crosshair.set()

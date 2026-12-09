@@ -1,7 +1,92 @@
 import AppKit
+import Carbon
 import Combine
 import Foundation
 import TrayletCore
+
+@MainActor protocol EscapeHotKeyRegistering: AnyObject {
+    func install(onEscape: @escaping @MainActor () -> Void)
+    func remove()
+}
+
+@MainActor final class CarbonEscapeHotKey: EscapeHotKeyRegistering {
+    private static let signature: OSType = 0x54525343
+    private static let hotKeyID: UInt32 = 1
+
+    nonisolated(unsafe) private var handler: EventHandlerRef?
+    nonisolated(unsafe) private var hotKeyRef: EventHotKeyRef?
+    private var onEscape: (@MainActor () -> Void)?
+
+    deinit {
+        if let hotKeyRef { UnregisterEventHotKey(hotKeyRef) }
+        if let handler { RemoveEventHandler(handler) }
+    }
+
+    func install(onEscape: @escaping @MainActor () -> Void) {
+        remove()
+        self.onEscape = onEscape
+
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        let handlerStatus = InstallEventHandler(GetApplicationEventTarget(), { _, event, pointer in
+            guard let event, let pointer else { return OSStatus(eventNotHandledErr) }
+            var key = EventHotKeyID()
+            let status = GetEventParameter(
+                event,
+                EventParamName(kEventParamDirectObject),
+                EventParamType(typeEventHotKeyID),
+                nil,
+                MemoryLayout<EventHotKeyID>.size,
+                nil,
+                &key
+            )
+            guard status == noErr,
+                  key.signature == CarbonEscapeHotKey.signature,
+                  key.id == CarbonEscapeHotKey.hotKeyID else {
+                return OSStatus(eventNotHandledErr)
+            }
+            MainActor.assumeIsolated {
+                Unmanaged<CarbonEscapeHotKey>.fromOpaque(pointer).takeUnretainedValue().onEscape?()
+            }
+            return noErr
+        }, 1, &spec, Unmanaged.passUnretained(self).toOpaque(), &handler)
+
+        guard handlerStatus == noErr else {
+            self.onEscape = nil
+            return
+        }
+
+        var reference: EventHotKeyRef?
+        let registerStatus = RegisterEventHotKey(
+            UInt32(kVK_Escape),
+            0,
+            EventHotKeyID(signature: Self.signature, id: Self.hotKeyID),
+            GetApplicationEventTarget(),
+            0,
+            &reference
+        )
+        if registerStatus == noErr, let reference {
+            hotKeyRef = reference
+        } else {
+            if let handler {
+                RemoveEventHandler(handler)
+                self.handler = nil
+            }
+            self.onEscape = nil
+        }
+    }
+
+    func remove() {
+        onEscape = nil
+        if let hotKeyRef {
+            UnregisterEventHotKey(hotKeyRef)
+            self.hotKeyRef = nil
+        }
+        if let handler {
+            RemoveEventHandler(handler)
+            self.handler = nil
+        }
+    }
+}
 
 enum ScrollFinishAction: Equatable, Sendable {
     case edit
@@ -25,7 +110,10 @@ struct ScrollCaptureResult: @unchecked Sendable {
     private let checkAccessibilityPermission: @MainActor () -> Bool
     private let requestAccessibilityPermission: @MainActor () -> Void
     private let userDefaults: UserDefaults
+    private let escapeHotKey: any EscapeHotKeyRegistering
     private let overlay = ScrollSelectionOverlay()
+
+    var overlayForTesting: ScrollSelectionOverlay { overlay }
 
     private static let lastChoiceDefaultsKey = "traylet.scrollCapture.lastChoice"
 
@@ -47,13 +135,15 @@ struct ScrollCaptureResult: @unchecked Sendable {
         checkScreenPermission: @escaping @MainActor () -> Bool = { CGPreflightScreenCaptureAccess() },
         checkAccessibilityPermission: @escaping @MainActor () -> Bool = { AccessibilitySelectedText.isTrusted },
         requestAccessibilityPermission: @escaping @MainActor () -> Void = { AccessibilitySelectedText.requestTrust() },
-        userDefaults: UserDefaults = .standard
+        userDefaults: UserDefaults = .standard,
+        escapeHotKey: any EscapeHotKeyRegistering = CarbonEscapeHotKey()
     ) {
         self.driverFactory = driverFactory
         self.checkScreenPermission = checkScreenPermission
         self.checkAccessibilityPermission = checkAccessibilityPermission
         self.requestAccessibilityPermission = requestAccessibilityPermission
         self.userDefaults = userDefaults
+        self.escapeHotKey = escapeHotKey
     }
 
     func preferredInitialChoice() -> ScrollModeChoice {
@@ -113,16 +203,20 @@ struct ScrollCaptureResult: @unchecked Sendable {
             MainActor.assumeIsolated { self?.overlay.refreshAccessibilityState() }
         }
 
+        escapeHotKey.install { [weak self] in
+            self?.cancel()
+        }
+        installSelectionMonitors()
         overlay.present(on: screen, initialChoice: initialChoice)
         return true
     }
 
     func cancel() {
+        guard isBusy else { return }
         if let session, session.state.isBusy {
             session.cancel()
-        } else {
-            finishWith(.failure(FeatureIssue.cancelled))
         }
+        finishWith(.failure(FeatureIssue.cancelled))
     }
 
     func finish(action: ScrollFinishAction = .edit) {
@@ -179,8 +273,8 @@ struct ScrollCaptureResult: @unchecked Sendable {
         observations.removeAll()
         Publishers.CombineLatest(session.$state, session.$previewThumbnail)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] state, thumbnail in
-                guard let self else { return }
+            .sink { [weak self, weak session] state, thumbnail in
+                guard let self, let session, self.session === session else { return }
                 let s = state.progress.stitching
                 self.overlay.updateProgress(
                     width: s.width > 0 ? s.width : pixelWidth,
@@ -194,7 +288,7 @@ struct ScrollCaptureResult: @unchecked Sendable {
             .store(in: &observations)
 
         overlay.enterCapturingMode(forGlobalSelection: selectionAppKit)
-        installMonitors(mode: choice.captureMode)
+        installCaptureMonitors(mode: choice.captureMode)
 
         // Reactivate the target window before the first scroll event so it accepts scroll wheels cleanly.
         if let previousApp, previousApp.processIdentifier != ProcessInfo.processInfo.processIdentifier {
@@ -202,32 +296,51 @@ struct ScrollCaptureResult: @unchecked Sendable {
         }
 
         do {
-            _ = try session.start(request) { [weak self] outcome in
-                self?.handleOutcome(outcome)
+            _ = try session.start(request) { [weak self, weak session] outcome in
+                guard let self, let session, self.session === session else { return }
+                self.handleOutcome(outcome)
             }
         } catch {
             self.finishWith(.failure(error))
         }
     }
 
-    private func installMonitors(mode: ScrollCaptureMode) {
+    private func installSelectionMonitors() {
         removeMonitors()
-        let mask: NSEvent.EventTypeMask = mode == .auto ? [.keyDown, .leftMouseDown, .rightMouseDown] : [.keyDown]
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            (self?.handleEvent(event) ?? false) ? nil : event
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self, self.isBusy, self.session == nil else { return event }
+            if event.keyCode == 53 {
+                self.cancel()
+                return nil
+            }
+            return event
         }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
             MainActor.assumeIsolated {
-                _ = self?.handleEvent(event)
+                guard let self, self.isBusy, self.session == nil, event.keyCode == 53 else { return }
+                self.cancel()
             }
         }
     }
 
-    private func handleEvent(_ event: NSEvent) -> Bool {
+    private func installCaptureMonitors(mode: ScrollCaptureMode) {
+        removeMonitors()
+        let mask: NSEvent.EventTypeMask = mode == .auto ? [.keyDown, .leftMouseDown, .rightMouseDown] : [.keyDown]
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            (self?.handleCaptureEvent(event) ?? false) ? nil : event
+        }
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated {
+                _ = self?.handleCaptureEvent(event)
+            }
+        }
+    }
+
+    private func handleCaptureEvent(_ event: NSEvent) -> Bool {
         guard isBusy else { return false }
         if event.type == .keyDown {
             if event.keyCode == 53 { // Esc
-                session?.cancel()
+                cancel()
                 return true
             }
             if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
@@ -299,6 +412,7 @@ struct ScrollCaptureResult: @unchecked Sendable {
 
     private func finishWith(_ result: Result<ScrollCaptureResult, any Error>) {
         guard isBusy else { return }
+        escapeHotKey.remove()
         removeMonitors()
         if let activationObserver {
             NotificationCenter.default.removeObserver(activationObserver)

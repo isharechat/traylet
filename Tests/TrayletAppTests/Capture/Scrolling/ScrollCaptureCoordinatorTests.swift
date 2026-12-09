@@ -194,4 +194,278 @@ import TrayletCore
         )
         #expect(deniedCoordinator.preferredInitialChoice() == .manual)
     }
+
+    @Test func customDragInsideHoveredWindowSelectsCustomRegion() throws {
+        _ = NSApplication.shared
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+
+        let hovered = CGRect(x: 40, y: 40, width: 700, height: 500)
+        let canvas = ScrollSelectionCanvasView(
+            frame: bounds,
+            scale: 2,
+            model: ScrollOverlayModel(),
+            candidateWindows: [hovered],
+            initialPointer: CGPoint(x: 120, y: 120)
+        )
+        window.contentView = canvas
+        canvas.layoutSubtreeIfNeeded()
+        #expect(canvas.hoveredWindowRect == hovered)
+
+        canvas.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: CGPoint(x: 120, y: 120), in: canvas, window: window))
+        canvas.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: CGPoint(x: 320, y: 260), in: canvas, window: window))
+        canvas.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: CGPoint(x: 320, y: 260), in: canvas, window: window))
+
+        #expect(canvas.selectionRect == CGRect(x: 120, y: 120, width: 200, height: 140))
+        #expect(canvas.hoveredWindowRect == nil)
+    }
+
+    @Test func coalescedFastDragWithoutIntermediateDraggedStillSelectsCustomRegion() throws {
+        _ = NSApplication.shared
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+
+        let hovered = CGRect(x: 40, y: 40, width: 700, height: 500)
+        let canvas = ScrollSelectionCanvasView(
+            frame: bounds,
+            scale: 2,
+            model: ScrollOverlayModel(),
+            candidateWindows: [hovered],
+            initialPointer: CGPoint(x: 150, y: 140)
+        )
+        window.contentView = canvas
+        canvas.layoutSubtreeIfNeeded()
+
+        canvas.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: CGPoint(x: 150, y: 140), in: canvas, window: window))
+        canvas.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: CGPoint(x: 360, y: 310), in: canvas, window: window))
+
+        #expect(canvas.selectionRect == CGRect(x: 150, y: 140, width: 210, height: 170))
+        #expect(canvas.hoveredWindowRect == nil)
+    }
+
+    @Test func clickSelectsHoveredWindowAndDeleteClearsSelection() throws {
+        _ = NSApplication.shared
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+
+        let hovered = CGRect(x: 40, y: 40, width: 700, height: 500)
+        let canvas = ScrollSelectionCanvasView(
+            frame: bounds,
+            scale: 2,
+            model: ScrollOverlayModel(),
+            candidateWindows: [hovered],
+            initialPointer: CGPoint(x: 120, y: 120)
+        )
+        window.contentView = canvas
+        canvas.layoutSubtreeIfNeeded()
+
+        canvas.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: CGPoint(x: 120, y: 120), in: canvas, window: window))
+        canvas.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: CGPoint(x: 120, y: 120), in: canvas, window: window))
+        #expect(canvas.selectionRect == hovered)
+
+        canvas.mouseDown(with: try makeMouseEvent(.leftMouseDown, at: CGPoint(x: 10, y: 10), in: canvas, window: window))
+        canvas.mouseDragged(with: try makeMouseEvent(.leftMouseDragged, at: CGPoint(x: 210, y: 110), in: canvas, window: window))
+        canvas.mouseUp(with: try makeMouseEvent(.leftMouseUp, at: CGPoint(x: 210, y: 110), in: canvas, window: window))
+        #expect(canvas.selectionRect == CGRect(x: 10, y: 10, width: 200, height: 100))
+
+        canvas.keyDown(with: try makeKeyEvent(51, window: window))
+        #expect(canvas.selectionRect == nil)
+    }
+
+    @Test func hitTestAndFirstMouseCoverSelectionAndHintButBypassWhenCapturing() {
+        _ = NSApplication.shared
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+
+        let hovered = CGRect(x: 40, y: 40, width: 700, height: 500)
+        let canvas = ScrollSelectionCanvasView(
+            frame: bounds,
+            scale: 2,
+            model: ScrollOverlayModel(),
+            candidateWindows: [hovered],
+            initialPointer: CGPoint(x: 200, y: 200)
+        )
+        window.contentView = canvas
+        canvas.layoutSubtreeIfNeeded()
+
+        #expect(canvas.acceptsFirstMouse(for: nil))
+        let topHintPoint = canvas.convert(CGPoint(x: 400, y: 44), to: canvas.superview)
+        let hoveredPoint = canvas.convert(CGPoint(x: 200, y: 200), to: canvas.superview)
+        #expect(canvas.hitTest(topHintPoint) === canvas)
+        #expect(canvas.hitTest(hoveredPoint) === canvas)
+
+        canvas.setCapturing(true)
+        #expect(!canvas.acceptsFirstMouse(for: nil))
+        #expect(canvas.hitTest(hoveredPoint) == nil)
+    }
+
+    @Test func overlayPanelConfiguresOpaqueHitTestingAndCapturingPassThrough() throws {
+        _ = NSApplication.shared
+        guard let screen = NSScreen.screens.first else { return }
+
+        let overlay = ScrollSelectionOverlay()
+        defer { overlay.close() }
+        overlay.present(on: screen, initialChoice: .manual)
+
+        let panel = try #require(overlay.panelForTesting)
+        #expect(!panel.ignoresMouseEvents)
+        #expect(panel.canBecomeKey)
+        #expect(panel.canBecomeMain)
+        #expect((panel.backgroundColor?.alphaComponent ?? 0) > 0)
+        #expect(panel.constrainFrameRect(screen.frame, to: screen) == screen.frame)
+
+        overlay.enterCapturingMode(forGlobalSelection: CGRect(
+            x: screen.frame.minX + 100,
+            y: screen.frame.minY + 100,
+            width: 200,
+            height: 200
+        ))
+        #expect(panel.ignoresMouseEvents)
+        #expect(!panel.canBecomeKey)
+        #expect(!panel.canBecomeMain)
+        #expect(panel.backgroundColor == .clear)
+    }
+
+    @Test func escapePathsCancelInCanvasPanelAndCoordinator() throws {
+        _ = NSApplication.shared
+        let bounds = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let window = NSWindow(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentView = nil; window.close() }
+
+        let canvas = ScrollSelectionCanvasView(frame: bounds, scale: 2, model: ScrollOverlayModel())
+        window.contentView = canvas
+        var canvasCancels = 0
+        canvas.onCancel = { canvasCancels += 1 }
+        canvas.keyDown(with: try makeKeyEvent(53, window: window))
+        #expect(canvas.performKeyEquivalent(with: try makeKeyEvent(53, window: window)))
+        canvas.cancelOperation(nil)
+        #expect(canvasCancels == 3)
+
+        let panel = ScrollOverlayPanel(contentRect: bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        panel.isReleasedWhenClosed = false
+        defer { panel.close() }
+        var panelCancels = 0
+        panel.onCancel = { panelCancels += 1 }
+        panel.cancelOperation(nil)
+        panel.keyDown(with: try makeKeyEvent(53, window: panel))
+        #expect(panelCancels == 2)
+
+        guard let screen = NSScreen.screens.first else { return }
+        let escapeHotKey = MockEscapeHotKey()
+        let coordinator = ScrollCaptureCoordinator(
+            driverFactory: { HeldCoordinatorDriver() },
+            checkScreenPermission: { true },
+            checkAccessibilityPermission: { false },
+            escapeHotKey: escapeHotKey
+        )
+
+        var selectionOutcome: Result<ScrollCaptureResult, any Error>?
+        let started = coordinator.begin(on: screen, previousApp: nil) { selectionOutcome = $0 }
+        try #require(started)
+        defer { coordinator.cancel() }
+        #expect(coordinator.isBusy)
+        #expect(escapeHotKey.installCount == 1)
+
+        escapeHotKey.trigger()
+        #expect(!coordinator.isBusy)
+        #expect(escapeHotKey.removeCount == 1)
+        if case .failure(let error) = selectionOutcome, case FeatureIssue.cancelled = error {
+            // Expected cancellation during selection
+        } else {
+            Issue.record("Expected FeatureIssue.cancelled when Escape triggers during selection")
+        }
+
+        var capturingOutcome: Result<ScrollCaptureResult, any Error>?
+        let restarted = coordinator.begin(on: screen, previousApp: nil) { capturingOutcome = $0 }
+        try #require(restarted)
+        #expect(escapeHotKey.installCount == 2)
+        coordinator.overlayForTesting.onStartCapture?(
+            CGRect(x: screen.frame.minX + 100, y: screen.frame.minY + 100, width: 200, height: 200),
+            .manual
+        )
+        #expect(coordinator.isBusy)
+
+        escapeHotKey.trigger()
+        #expect(!coordinator.isBusy)
+        #expect(escapeHotKey.removeCount == 2)
+        if case .failure(let error) = capturingOutcome, case FeatureIssue.cancelled = error {
+            // Expected immediate cancellation during capture
+        } else {
+            Issue.record("Expected FeatureIssue.cancelled when Escape triggers during capture")
+        }
+    }
+
+    private func makeMouseEvent(
+        _ type: NSEvent.EventType,
+        at viewPoint: CGPoint,
+        in view: NSView,
+        window: NSWindow,
+        clickCount: Int = 1
+    ) throws -> NSEvent {
+        let windowPoint = view.convert(viewPoint, to: nil)
+        return try #require(NSEvent.mouseEvent(
+            with: type,
+            location: windowPoint,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: clickCount,
+            pressure: type == .leftMouseUp ? 0 : 1
+        ))
+    }
+
+    private func makeKeyEvent(_ keyCode: UInt16, window: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: keyCode == 53 ? "\u{1b}" : "",
+            charactersIgnoringModifiers: keyCode == 53 ? "\u{1b}" : "",
+            isARepeat: false,
+            keyCode: keyCode
+        ))
+    }
+}
+
+@MainActor private final class MockEscapeHotKey: EscapeHotKeyRegistering {
+    private(set) var installCount = 0
+    private(set) var removeCount = 0
+    private var onEscape: (@MainActor () -> Void)?
+
+    func install(onEscape: @escaping @MainActor () -> Void) {
+        installCount += 1
+        self.onEscape = onEscape
+    }
+
+    func remove() {
+        removeCount += 1
+        onEscape = nil
+    }
+
+    func trigger() {
+        onEscape?()
+    }
+}
+
+private actor HeldCoordinatorDriver: ScrollCaptureDriving {
+    func capture(expected: ScrollTargetStamp) async throws -> ScrollCapturedFrame {
+        try await Task.sleep(nanoseconds: 10_000_000_000)
+        throw ScrollStitchFailure.invalidFrame
+    }
+
+    func scroll(_ direction: ScrollDirection, expected: ScrollTargetStamp) async throws {}
 }
