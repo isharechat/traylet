@@ -185,7 +185,7 @@ enum SelectedTextAttributeResult {
         guard AXUIElementGetPid(element, &owner) == .success, owner == application else { return nil }
         AXUIElementSetMessagingTimeout(element, 0.15)
         func decodeText(_ result: AXError, _ value: CFTypeRef?) -> SelectedTextAttributeResult {
-            if result == .attributeUnsupported { return .unsupported }
+            if result == .attributeUnsupported || result == .noValue { return .unsupported }
             guard result == .success, let string = Self.text(from: value) else { return .unavailable }
             return .value(string)
         }

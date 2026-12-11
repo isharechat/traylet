@@ -30,6 +30,12 @@ struct UserPreferences: Codable, Equatable, Sendable {
 }
 
 extension UserPreferences {
+    private struct DecodedShortcutEntry: Decodable {
+        let action: String
+        let chord: KeyChord?
+    }
+    private static let retiredActions: Set<String> = ["selectionTranslation"]
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 2
@@ -37,8 +43,19 @@ extension UserPreferences {
         language = try container.decodeIfPresent(Language.self, forKey: .language) ?? .system
         glassEnabled = try container.decodeIfPresent(Bool.self, forKey: .glassEnabled) ?? true
         hasCompletedWelcome = try container.decodeIfPresent(Bool.self, forKey: .hasCompletedWelcome) ?? false
-        let decodedShortcuts = try container.decodeIfPresent([ShortcutAssignment].self, forKey: .shortcuts) ?? ShortcutAssignment.defaults
-        shortcuts = Self.mergeMissingShortcuts(decodedShortcuts)
+        if let rawShortcuts = try container.decodeIfPresent([DecodedShortcutEntry].self, forKey: .shortcuts) {
+            var decodedShortcuts: [ShortcutAssignment] = []
+            for entry in rawShortcuts {
+                if Self.retiredActions.contains(entry.action) { continue }
+                guard let action = Action(rawValue: entry.action) else {
+                    throw DecodingError.dataCorruptedError(forKey: .shortcuts, in: container, debugDescription: "Unknown shortcut action: \(entry.action)")
+                }
+                decodedShortcuts.append(.init(action: action, chord: entry.chord))
+            }
+            shortcuts = Self.mergeMissingShortcuts(decodedShortcuts)
+        } else {
+            shortcuts = ShortcutAssignment.defaults
+        }
         autoCheckUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         includePreviewUpdates = try container.decodeIfPresent(Bool.self, forKey: .includePreviewUpdates) ?? true
         skippedUpdateTag = try container.decodeIfPresent(String.self, forKey: .skippedUpdateTag)

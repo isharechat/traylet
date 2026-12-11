@@ -60,4 +60,20 @@ import Testing
         #expect(ShortcutAssignment.valid(store.value.shortcuts))
         #expect(store.value.shortcuts.first(where: { $0.action == .scrollingCapture })?.chord == KeyChord(keyCode: 37, modifiers: [.control, .option, .shift]))
     }
+
+    @Test func retiredSelectionTranslationShortcutIsIgnoredSafelyOnLoad() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("traylet-v2-retired-selection-\(UUID()).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        var rawShortcuts = try (JSONSerialization.jsonObject(with: JSONEncoder().encode(ShortcutAssignment.defaults)) as? [[String: Any]]) ?? []
+        rawShortcuts.append(["action": "selectionTranslation", "chord": ["keyCode": 2, "modifiers": 7]])
+        let payload: [String: Any] = [
+            "schemaVersion": 2,
+            "shortcuts": rawShortcuts
+        ]
+        try JSONSerialization.data(withJSONObject: payload).write(to: file)
+        let store = PreferencesStore(file: file)
+        #expect(store.failure == nil)
+        #expect(ShortcutAssignment.valid(store.value.shortcuts))
+        #expect(store.value.shortcuts.count == Action.allCases.count)
+    }
 }

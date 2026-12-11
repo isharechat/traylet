@@ -7,6 +7,7 @@ import TrayletCore
     let preferences: PreferencesStore
     let shortcuts: ShortcutManager
     let translation: TranslationController
+    let selectionTranslation: SelectionTranslationCoordinator
     let ocr: OCRController
     let clipboard: ClipboardFeature
     let editor: CaptureEditorController
@@ -69,6 +70,12 @@ import TrayletCore
         ])
         let translation = TranslationController(configuration: configuration)
         self.translation = translation
+        let selectionTranslation = SelectionTranslationCoordinator(
+            configuration: configuration,
+            translation: translation,
+            copyCapture: copyCapture
+        )
+        self.selectionTranslation = selectionTranslation
         let ocrConfiguration = OCRConfiguration(
             storageURL: directory.appendingPathComponent("ocr.json"),
             credentialStore: LocalOCRCredentialStore(vault: credentialVault)
@@ -106,7 +113,10 @@ import TrayletCore
             status: permissionStatus,
             present: { [weak self] losses in self?.presentPermissionRecovery(losses: losses) })
         shortcuts.onInvoke = { [weak self] in self?.invoke($0) }
-        regularWindows.onPolicyChange = { [weak self] _ in self?.editor.restoreFloatingPanels() }
+        regularWindows.onPolicyChange = { [weak self] _ in
+            self?.editor.restoreFloatingPanels()
+            self?.selectionTranslation.restoreFloatingPanels()
+        }
         translation.onOpenSettings = { [weak self] pair in self?.settings.present(section: .translation, languagePackPair: pair) }
         editor.onComplete = { [weak self] in
             guard let self, !self.terminating else { return }
@@ -177,6 +187,7 @@ import TrayletCore
             else { showWelcome() }
         }
         _ = permissionRecovery.runStartupCheck(hasCompletedWelcome: preferences.value.hasCompletedWelcome)
+        selectionTranslation.start()
         updater.startAutomaticCheckIfNeeded()
     }
     private var english: Bool { Localization.shared.english }
@@ -237,6 +248,7 @@ import TrayletCore
         guard !editor.isOpen, !capture.isBusy, !scrollCapture.isBusy else { NSSound.beep(); return }
         switch action {
         case .inputTranslation:
+            selectionTranslation.hideTriggerPill()
             let needsAccessibility = !selectedText.isAuthorized
             if needsAccessibility, !requestedAccessibility {
                 requestedAccessibility = true
@@ -508,7 +520,7 @@ import TrayletCore
         clipboardEditing.abandon(); capture.cancel(); scrollCapture.cancel()
         editor.cancel(restoreFocus: false); editor.closeFloatingPanels()
         updater.stopAutomaticChecks()
-        shortcuts.stop(); ocr.close(); translation.close(); settings.close()
+        shortcuts.stop(); selectionTranslation.shutdown(); ocr.close(); translation.close(); settings.close()
         startTerminationShutdown()
         return .terminateLater
     }

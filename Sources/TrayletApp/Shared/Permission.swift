@@ -29,7 +29,7 @@ enum PermissionKind: String, CaseIterable, Codable, Sendable {
     func shortDetail(english: Bool) -> String {
         switch self {
         case .screenRecording: english ? "Required for captures" : "截图功能需要"
-        case .accessibility: english ? "Brings selected text into Input Translation" : "输入翻译时带入选中文字"
+        case .accessibility: english ? "Powers selection translation, Input Translation, and auto-scroll" : "用于划词翻译、输入翻译取词及自动滚动截图"
         case .loginItem: english ? "Open Traylet in the menu bar after login" : "登录后在菜单栏自动打开 Traylet"
         }
     }
@@ -38,7 +38,7 @@ enum PermissionKind: String, CaseIterable, Codable, Sendable {
     func detail(english: Bool) -> String {
         switch self {
         case .screenRecording: english ? "Required for captures (region / screen / scrolling)" : "截图功能需要（区域/屏幕/滚动截图）"
-        case .accessibility: english ? "Brings selected text into Input Translation and powers auto-scroll capture" : "用于输入翻译带入选中文字，及自动滚动截图"
+        case .accessibility: english ? "Powers selection translation, Input Translation text reading, and auto-scroll capture" : "用于划词翻译、输入翻译读取选中文字，及自动滚动截图"
         case .loginItem: english ? "Open Traylet in the menu bar after login" : "登录后在菜单栏自动打开 Traylet"
         }
     }
@@ -84,6 +84,12 @@ enum PermissionKind: String, CaseIterable, Codable, Sendable {
                 MainActor.assumeIsolated { self?.refresh() }
             }
             .store(in: &observations)
+        DistributedNotificationCenter.default().publisher(for: Notification.Name("com.apple.accessibility.api"))
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshWithDelay() }
+            }
+            .store(in: &observations)
     }
 
     func refresh() {
@@ -91,6 +97,14 @@ enum PermissionKind: String, CaseIterable, Codable, Sendable {
         if screenRecordingGranted { hasRequestedScreenRecording = false }
         accessibilityGranted = readAccessibility()
         if accessibilityGranted { hasRequestedAccessibility = false }
+    }
+
+    private func refreshWithDelay() {
+        refresh()
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            self?.refresh()
+        }
     }
 
     func requestScreenRecording() {

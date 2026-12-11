@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import TrayletCore
 
 struct TranslationConfigurationView: View {
@@ -18,6 +19,9 @@ struct TranslationConfigurationView: View {
     @State private var deeplKeyDraft: String
     @State private var customPromptDraft: String
     @State private var debounceTask: Task<Void, Never>?
+    @State private var exclusionsDraft = ""
+    @State private var excludedAppsExpanded = false
+    @State private var accessibilityTrusted = AccessibilitySelectedText.isTrusted
     @FocusState private var modelFieldFocused: Bool
     private let canReuseOCR: Bool
     private let onReuseOCR: (() -> Void)?
@@ -40,16 +44,8 @@ struct TranslationConfigurationView: View {
     }
     var body: some View {
         Form {
-            TranslationLanguagePackSettings(controller: languagePacks)
-            Section(L("翻译窗口")) {
-                LabeledContent(L("常驻引擎图标")) {
-                    HStack(spacing: 6) {
-                        Text("\(configuration.maxVisible)").monospacedDigit()
-                        Stepper(L("常驻引擎图标"), value: $configuration.maxVisible, in: TranslationConfiguration.visibleRange).labelsHidden()
-                    }
-                    .help(L("翻译窗口会按此数量加宽最小宽度，保证最小窗口下图标全部可见；超出个数的引擎不显示。"))
-                }
-            }
+            selectionSection
+            detailedWordSection
             Section(L("翻译引擎")) {
                 engineRow(configuration.engine)
                 configurationRows(configuration.engine)
@@ -58,7 +54,15 @@ struct TranslationConfigurationView: View {
                         .onDrop(of: [.text], delegate: EngineDropDelegate(target: engine, configuration: configuration, dragging: $dragging))
                     configurationRows(engine)
                 }
+                LabeledContent(L("常驻图标数")) {
+                    HStack(spacing: 6) {
+                        Text("\(configuration.maxVisible)").monospacedDigit()
+                        Stepper(L("常驻图标数"), value: $configuration.maxVisible, in: TranslationConfiguration.visibleRange).labelsHidden()
+                    }
+                    .help(L("翻译窗口会按此数量加宽最小宽度，保证最小窗口下图标全部可见；超出个数的引擎不显示。"))
+                }
             }
+            TranslationLanguagePackSettings(controller: languagePacks)
             ConfigStorageRecoverySection(configuration: configuration, showsRecovery: $showsStorageRecovery)
         }
         .formStyle(.grouped)
@@ -76,14 +80,213 @@ struct TranslationConfigurationView: View {
         .onChange(of: configuration.credential) { _, value in if credentialDraft != value { credentialDraft = value } }
         .onChange(of: configuration.deeplKey) { _, value in if deeplKeyDraft != value { deeplKeyDraft = value } }
         .onChange(of: configuration.customPrompt) { _, value in if customPromptDraft != value { customPromptDraft = value } }
+        .onAppear {
+            accessibilityTrusted = AccessibilitySelectedText.isTrusted
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             flushDrafts()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            accessibilityTrusted = AccessibilitySelectedText.isTrusted
+        }
+        .onReceive(DistributedNotificationCenter.default().publisher(for: Notification.Name("com.apple.accessibility.api"))) { _ in
+            accessibilityTrusted = AccessibilitySelectedText.isTrusted
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(250))
+                accessibilityTrusted = AccessibilitySelectedText.isTrusted
+            }
+        }
+        .task(id: accessibilityTrusted) {
+            guard !accessibilityTrusted else { return }
+            while !Task.isCancelled && !accessibilityTrusted {
+                try? await Task.sleep(for: .milliseconds(800))
+                guard !Task.isCancelled else { break }
+                let trusted = AccessibilitySelectedText.isTrusted
+                if trusted != accessibilityTrusted {
+                    accessibilityTrusted = trusted
+                }
+            }
         }
         .configStorageRecoveryAlert(
             for: configuration,
             isPresented: $showsStorageRecovery,
             message: "将保留当前 v2 配置文件的独立备份，恢复系统翻译默认值，并清除本机加密保存的 API Key。不会读取或修改旧版本配置或其他数据。"
         )
+    }
+
+    private var selectionSection: some View {
+        Section(L("划词翻译")) {
+            LabeledContent(L("鼠标划词")) {
+                HStack(spacing: 8) {
+                    if !accessibilityTrusted {
+                        StatusPill(text: L("未授权"), tint: .orange)
+                        Button(L("前往授权")) {
+                            AccessibilitySelectedText.requestTrust()
+                            accessibilityTrusted = AccessibilitySelectedText.isTrusted
+                            if !accessibilityTrusted {
+                                AccessibilitySelectedText.openSettings()
+                            }
+                        }
+                        .controlSize(.small)
+                    } else if configuration.selectionTranslationEnabled {
+                        StatusPill(text: L("已授权"), tint: .green)
+                    }
+                    Toggle(L("鼠标划词"), isOn: Binding(
+                        get: { configuration.selectionTranslationEnabled },
+                        set: { next in
+                            configuration.selectionTranslationEnabled = next
+                            accessibilityTrusted = AccessibilitySelectedText.isTrusted
+                            if next, !accessibilityTrusted {
+                                AccessibilitySelectedText.requestTrust()
+                            }
+                        }
+                    ))
+                    .labelsHidden()
+                }
+            }
+            .help(L("划选文本后自动弹出翻译图标；快捷取词请使用「输入翻译」快捷键"))
+
+            if configuration.selectionTranslationEnabled {
+                Picker(L("触发方式"), selection: $configuration.selectionTriggerMode) {
+                    ForEach(SelectionTriggerMode.allCases) { mode in
+                        Text(L(mode.title)).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                if configuration.selectionTriggerMode == .icon {
+                    Picker(L("图标交互"), selection: $configuration.selectionIconInteraction) {
+                        ForEach(SelectionIconInteraction.allCases) { interaction in
+                            Text(L(interaction.title)).tag(interaction)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+
+                Toggle(L("强力取词"), isOn: $configuration.selectionForceCopyFallback)
+                    .help(L("无障碍不可用时兜底复制取词并自动恢复剪贴板，不污染剪贴板历史"))
+
+                let excluded = configuration.selectionExcludedApplications.sorted()
+                DisclosureGroup(isExpanded: $excludedAppsExpanded) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            TextField(L("排除应用"), text: $exclusionsDraft, prompt: Text(verbatim: "com.apple.Terminal"))
+                                .labelsHidden()
+                                .onSubmit { addExcludedApplications() }
+                            Button { addExcludedApplications() } label: {
+                                Image(systemName: "plus")
+                            }
+                            .disabled(exclusionsDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .help(L("添加"))
+                            .accessibilityLabel(L("添加"))
+                            Button(L("选择应用…")) { chooseExcludedApplication() }
+                                .controlSize(.small)
+                        }
+                        if !excluded.isEmpty {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 6)], alignment: .leading, spacing: 6) {
+                                ForEach(excluded, id: \.self) { bundleID in
+                                    let name = appDisplayName(for: bundleID)
+                                    HStack(spacing: 4) {
+                                        Text(name)
+                                            .font(.caption.weight(.medium))
+                                            .lineLimit(1)
+                                            .truncationMode(.middle)
+                                        Button {
+                                            configuration.removeSelectionExcludedApplication(bundleID)
+                                        } label: {
+                                            Image(systemName: "xmark.circle.fill")
+                                                .font(.system(size: 11))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help(L("移除"))
+                                        .accessibilityLabel(L("移除") + " " + name)
+                                    }
+                                    .help(bundleID)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color(nsColor: .quaternarySystemFill), in: Capsule())
+                                }
+                            }
+                        }
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(L("排除应用"))
+                        Spacer()
+                        if !excluded.isEmpty {
+                            Text("\(excluded.count)")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var detailedWordSection: some View {
+        Section(L("详词翻译")) {
+            Toggle(L("详词卡片"), isOn: $configuration.detailedWordEnabled)
+                .help(L("单词或短语自动展示音标、词性释义、变形、搭配、例句与同反义词"))
+
+            if configuration.detailedWordEnabled {
+                Toggle(isOn: $configuration.preferLocalDictionary) {
+                    HStack(spacing: 6) {
+                        Text(L("Apple 系统词典"))
+                        StatusPill(text: L("离线"), tint: .green)
+                    }
+                }
+
+                Toggle(L("AI 结构化详词"), isOn: $configuration.aiDetailedWordEnabled)
+
+                Toggle(L("隐藏非详词引擎"), isOn: $configuration.hideNonDetailedEngines)
+                    .help(L("详词模式下自动隐藏 DeepL、MyMemory 等仅支持纯译文的引擎"))
+
+                Toggle(L("代码标识符拆词"), isOn: $configuration.splitCodeIdentifiers)
+                    .help(L("自动拆分 camelCase、snake_case、kebab-case 命名"))
+
+                Picker(L("自动朗读"), selection: $configuration.wordAutoSpeak) {
+                    ForEach(WordAutoSpeakMode.allCases) { mode in
+                        Text(L(mode.title)).tag(mode)
+                    }
+                }
+            }
+        }
+    }
+
+    private func addExcludedApplications() {
+        let items = exclusionsDraft
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !items.isEmpty else { return }
+        exclusionsDraft = ""
+        configuration.addSelectionExcludedApplications(items)
+    }
+
+    private func chooseExcludedApplication() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK else { return }
+        let bundleIDs = panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
+        guard !bundleIDs.isEmpty else { return }
+        configuration.addSelectionExcludedApplications(bundleIDs)
+    }
+
+    private func appDisplayName(for bundleID: String) -> String {
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID),
+           let bundle = Bundle(url: url),
+           let name = bundle.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+               ?? bundle.object(forInfoDictionaryKey: "CFBundleName") as? String,
+           !name.isEmpty {
+            return name
+        }
+        return bundleID
     }
     /// Checkbox, icon and name, then the configure pill and a drag handle; the pinned default shows a badge instead of the handle.
     private func engineRow(_ engine: TranslationEngineChoice) -> some View {

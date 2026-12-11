@@ -7,6 +7,48 @@ enum TranslationActionFeedback: Equatable, Sendable {
     case failure(String)
 }
 
+enum SelectionTriggerMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case icon, modifierKey, shortcutOnly
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .icon: "划词图标"
+        case .modifierKey: "按住 ⌥ 划词"
+        case .shortcutOnly: "仅快捷键"
+        }
+    }
+}
+
+enum SelectionIconInteraction: String, Codable, CaseIterable, Identifiable, Sendable {
+    case click, hover
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .click: "点击展开"
+        case .hover: "悬停即译"
+        }
+    }
+}
+
+enum WordAutoSpeakMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case off, us, uk
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .off: "已关闭"
+        case .us: "美音"
+        case .uk: "英音"
+        }
+    }
+    var speechLanguage: String? {
+        switch self {
+        case .off: nil
+        case .us: "en-US"
+        case .uk: "en-GB"
+        }
+    }
+}
+
 @MainActor final class TranslationConfiguration: ObservableObject, AIProviderConfiguring {
     /// Engines are configured side by side. The default engine always comes first in the window; the others follow `order`.
     @Published var engine: TranslationEngineChoice = .system {
@@ -47,6 +89,24 @@ enum TranslationActionFeedback: Equatable, Sendable {
     /// Default engine first, then the other enabled engines in the saved order.
     var availableEngines: [TranslationEngineChoice] { [engine] + order.filter { $0 != engine && enabled.contains($0) } }
     var visibleEngines: [TranslationEngineChoice] { Array(availableEngines.prefix(maxVisible)) }
+    func supportsDetailedWord(_ engine: TranslationEngineChoice) -> Bool {
+        switch engine {
+        case .system: preferLocalDictionary
+        case .google: true
+        case .ai: aiDetailedWordEnabled
+        case .deepl, .myMemory: false
+        }
+    }
+    func visibleEngines(forDetailedWord: Bool, preserving current: TranslationEngineChoice? = nil) -> [TranslationEngineChoice] {
+        guard forDetailedWord, hideNonDetailedEngines else { return visibleEngines }
+        let detailed = availableEngines.filter { supportsDetailedWord($0) }
+        guard !detailed.isEmpty else { return visibleEngines }
+        var result = Array(detailed.prefix(maxVisible))
+        if let current, !result.contains(current), availableEngines.contains(current) {
+            result.insert(current, at: 0)
+        }
+        return result
+    }
     @Published var deeplKey = "" { didSet { if deeplKey != oldValue { changed() } } }
     @Published var provider: TranslationAIProvider = .compatible {
         didSet {
@@ -59,6 +119,17 @@ enum TranslationActionFeedback: Equatable, Sendable {
     @Published var model = "" { didSet { if model != oldValue { changed(clearModels: false) } } }
     @Published var credential = "" { didSet { if credential != oldValue { changed() } } }
     @Published var customPrompt = "" { didSet { if customPrompt != oldValue { changed(clearModels: false) } } }
+    @Published var selectionTranslationEnabled = false { didSet { if selectionTranslationEnabled != oldValue { changed(clearModels: false, invalidateTranslation: false) } } }
+    @Published var selectionTriggerMode: SelectionTriggerMode = .icon { didSet { if selectionTriggerMode != oldValue { changed(clearModels: false, invalidateTranslation: false) } } }
+    @Published var selectionIconInteraction: SelectionIconInteraction = .click { didSet { if selectionIconInteraction != oldValue { changed(clearModels: false, invalidateTranslation: false) } } }
+    @Published var selectionForceCopyFallback = true { didSet { if selectionForceCopyFallback != oldValue { changed(clearModels: false, invalidateTranslation: false) } } }
+    @Published private(set) var selectionExcludedApplications: Set<String> = [] { didSet { if selectionExcludedApplications != oldValue { changed(clearModels: false, invalidateTranslation: false) } } }
+    @Published var detailedWordEnabled = true { didSet { if detailedWordEnabled != oldValue { changed(clearModels: false) } } }
+    @Published var preferLocalDictionary = true { didSet { if preferLocalDictionary != oldValue { changed(clearModels: false) } } }
+    @Published var aiDetailedWordEnabled = true { didSet { if aiDetailedWordEnabled != oldValue { changed(clearModels: false) } } }
+    @Published var splitCodeIdentifiers = true { didSet { if splitCodeIdentifiers != oldValue { changed(clearModels: false) } } }
+    @Published var hideNonDetailedEngines = true { didSet { if hideNonDetailedEngines != oldValue { changed(clearModels: false, invalidateTranslation: false) } } }
+    @Published var wordAutoSpeak: WordAutoSpeakMode = .off { didSet { if wordAutoSpeak != oldValue { changed(clearModels: false, invalidateTranslation: false) } } }
     @Published private(set) var revision = UUID()
     @Published private(set) var models: [String] = []
     @Published private(set) var isBusy = false
@@ -83,6 +154,18 @@ enum TranslationActionFeedback: Equatable, Sendable {
         var aiEnabled: Bool? = nil; var deeplEnabled: Bool? = nil
         var enabled: [TranslationEngineChoice]? = nil; var order: [TranslationEngineChoice]? = nil; var maxVisible: Int? = nil
         var customPrompt: String? = nil
+        // Added with selection translation & detailed word dictionary; absent in earlier v2 files.
+        var selectionTranslationEnabled: Bool? = nil
+        var selectionTriggerMode: SelectionTriggerMode? = nil
+        var selectionIconInteraction: SelectionIconInteraction? = nil
+        var selectionForceCopyFallback: Bool? = nil
+        var selectionExcludedApplications: [String]? = nil
+        var detailedWordEnabled: Bool? = nil
+        var preferLocalDictionary: Bool? = nil
+        var aiDetailedWordEnabled: Bool? = nil
+        var splitCodeIdentifiers: Bool? = nil
+        var hideNonDetailedEngines: Bool? = nil
+        var wordAutoSpeak: WordAutoSpeakMode? = nil
     }
     init(storageURL: URL? = nil, client: any TranslationAIClient = TranslationOpenAIClient(), credentialStore: (any TranslationCredentialStoring)? = nil) {
         self.storageURL = storageURL; self.client = client; self.credentialStore = credentialStore
@@ -103,6 +186,17 @@ enum TranslationActionFeedback: Equatable, Sendable {
                     if let saved = saved.order { order = saved + Self.defaultOrder.filter { !saved.contains($0) } }
                     maxVisible = saved.maxVisible ?? maxVisible
                     customPrompt = saved.customPrompt ?? ""
+                    selectionTranslationEnabled = saved.selectionTranslationEnabled ?? false
+                    selectionTriggerMode = saved.selectionTriggerMode ?? .icon
+                    selectionIconInteraction = saved.selectionIconInteraction ?? .click
+                    selectionForceCopyFallback = saved.selectionForceCopyFallback ?? true
+                    selectionExcludedApplications = Self.normalizeExcludedApplications(saved.selectionExcludedApplications ?? [])
+                    detailedWordEnabled = saved.detailedWordEnabled ?? true
+                    preferLocalDictionary = saved.preferLocalDictionary ?? true
+                    aiDetailedWordEnabled = saved.aiDetailedWordEnabled ?? true
+                    splitCodeIdentifiers = saved.splitCodeIdentifiers ?? true
+                    hideNonDetailedEngines = saved.hideNonDetailedEngines ?? true
+                    wordAutoSpeak = saved.wordAutoSpeak ?? .off
                 }
             } catch { storageIssue = "新版本翻译设置无法读取；当前使用默认值，原文件保留。" }
         }
@@ -145,14 +239,14 @@ enum TranslationActionFeedback: Equatable, Sendable {
             feedback[.models] = items.isEmpty ? .failure("服务返回空模型列表；可手动填写。") : .success
         case .connected:
             feedback[.connection] = .success
-        case .text:
+        case .text, .detailed:
             feedback[action] = .success
         }
     }
-    func makeRequest(_ action: TranslationAIAction, content: String = "", source: String = "auto", target: String = "zh-Hans") throws -> TranslationAIRequest {
+    func makeRequest(_ action: TranslationAIAction, content: String = "", source: String = "auto", target: String = "zh-Hans", detailedWord: Bool = false) throws -> TranslationAIRequest {
         let used = settings(for: action.engine)
         _ = try used.url(for: action)
-        return .init(id: UUID(), action: action, settings: used, content: content, source: source, target: target)
+        return .init(id: UUID(), action: action, settings: used, content: content, source: source, target: target, detailedWord: detailedWord)
     }
     func feedback(for action: TranslationAIAction) -> TranslationActionFeedback? { actionFeedback[action] }
     func isRunning(_ action: TranslationAIAction) -> Bool { runningAction == action }
@@ -214,6 +308,10 @@ enum TranslationActionFeedback: Equatable, Sendable {
             loading = true
             engine = defaults.engine; provider = defaults.provider; endpoint = defaults.endpoint; model = defaults.model
             enabled = [.system]; order = Self.defaultOrder; maxVisible = 4; customPrompt = ""
+            selectionTranslationEnabled = false; selectionTriggerMode = .icon; selectionIconInteraction = .click
+            selectionForceCopyFallback = true; selectionExcludedApplications = []
+            detailedWordEnabled = true; preferLocalDictionary = true; aiDetailedWordEnabled = true
+            splitCodeIdentifiers = true; hideNonDetailedEngines = true; wordAutoSpeak = .off
             loading = false
             storageIssue = nil
             recoveryBackupPath = backup?.path
@@ -224,16 +322,58 @@ enum TranslationActionFeedback: Equatable, Sendable {
             recoveryBackupPath = nil
         }
     }
-    private func changed(clearModels: Bool = true) {
+    static func normalizeExcludedApplications<S: Sequence>(_ values: S) -> Set<String> where S.Element == String {
+        Set(
+            values
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty && $0.utf8.count <= 255 }
+                .sorted()
+                .prefix(128)
+        )
+    }
+
+    func addSelectionExcludedApplications(_ bundleIDs: [String]) {
+        selectionExcludedApplications = Self.normalizeExcludedApplications(selectionExcludedApplications.union(bundleIDs))
+    }
+
+    func removeSelectionExcludedApplication(_ bundleID: String) {
+        selectionExcludedApplications.remove(bundleID)
+    }
+
+    private func changed(clearModels: Bool = true, invalidateTranslation: Bool = true) {
         guard !loading else { return }
         persistCredentials()
-        cancel(); revision = UUID()
+        if invalidateTranslation {
+            cancel()
+            revision = UUID()
+        }
         if clearModels { models = [] }
         guard let storageURL, storageIssue == nil else { return }
         // Malformed URLs can contain credentials; never store those as a preference.
         guard (try? settings.url(for: .models)) != nil else { return }
         do {
-            let value = Saved(version: 2, engine: engine, provider: provider, endpoint: endpoint, model: model, enabled: Array(enabled), order: order, maxVisible: maxVisible, customPrompt: customPrompt)
+            let value = Saved(
+                version: 2,
+                engine: engine,
+                provider: provider,
+                endpoint: endpoint,
+                model: model,
+                enabled: Array(enabled),
+                order: order,
+                maxVisible: maxVisible,
+                customPrompt: customPrompt,
+                selectionTranslationEnabled: selectionTranslationEnabled,
+                selectionTriggerMode: selectionTriggerMode,
+                selectionIconInteraction: selectionIconInteraction,
+                selectionForceCopyFallback: selectionForceCopyFallback,
+                selectionExcludedApplications: selectionExcludedApplications.sorted(),
+                detailedWordEnabled: detailedWordEnabled,
+                preferLocalDictionary: preferLocalDictionary,
+                aiDetailedWordEnabled: aiDetailedWordEnabled,
+                splitCodeIdentifiers: splitCodeIdentifiers,
+                hideNonDetailedEngines: hideNonDetailedEngines,
+                wordAutoSpeak: wordAutoSpeak
+            )
             let data = try JSONEncoder().encode(value)
             // Typing an API Key changes nothing on disk; skip the synced write instead of repeating it per keystroke.
             guard data != lastSaved else { return }

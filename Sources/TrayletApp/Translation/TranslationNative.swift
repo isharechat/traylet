@@ -230,8 +230,12 @@ struct TranslationVisionOCR: TranslationRecognizing {
             let recognizer = NLLanguageRecognizer(); recognizer.processString(text)
             language = recognizer.dominantLanguage?.rawValue ?? Locale.current.language.languageCode?.identifier ?? "en"
         }
+        let normalized = language.replacingOccurrences(of: "_", with: "-")
         let voices = AVSpeechSynthesisVoice.speechVoices()
-        guard let voice = voices.first(where: { $0.language == language }) ?? voices.first(where: { $0.language.hasPrefix(String(language.prefix(2))) }) else { throw FeatureIssue.unavailable("当前语言没有可用的本机语音，请在系统设置中检查语音资源。") }
+        guard let voice = voices.first(where: { $0.language.caseInsensitiveCompare(normalized) == .orderedSame })
+                ?? voices.first(where: { $0.language.lowercased().hasPrefix(String(normalized.prefix(2)).lowercased()) }) else {
+            throw FeatureIssue.unavailable("当前语言没有可用的本机语音，请在系统设置中检查语音资源。")
+        }
         let synth = AVSpeechSynthesizer(); synthesizer = synth; synth.delegate = self
         let utterance = AVSpeechUtterance(string: text); utterance.voice = voice
         synth.speak(utterance)

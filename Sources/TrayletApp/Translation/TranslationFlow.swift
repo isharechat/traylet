@@ -9,6 +9,23 @@ struct TranslationWork: Equatable, Sendable, Identifiable {
     let source: String
     let target: String
     let engine: TranslationEngineChoice
+    let detailedWord: Bool
+
+    init(
+        id: UUID,
+        text: String,
+        source: String,
+        target: String,
+        engine: TranslationEngineChoice,
+        detailedWord: Bool = false
+    ) {
+        self.id = id
+        self.text = text
+        self.source = source
+        self.target = target
+        self.engine = engine
+        self.detailedWord = detailedWord
+    }
 
     /// Automatic detection can be ambiguous for short text. Resolve a stable
     /// source for the system session and availability check before giving up.
@@ -24,6 +41,12 @@ struct TranslationWork: Equatable, Sendable, Identifiable {
     }
 }
 
+enum TranslationOutputDisplayMode: String, CaseIterable, Identifiable, Sendable {
+    case detailed, plain
+    var id: String { rawValue }
+    var title: String { self == .detailed ? "词典" : "译文" }
+}
+
 enum TranslationFlowPhase: Equatable { case idle, recognizing, translating, resourceRequired, failed(String) }
 
 /// The input revision is the ownership of every asynchronous result, including OCR.
@@ -35,24 +58,35 @@ enum TranslationFlowPhase: Equatable { case idle, recognizing, translating, reso
     @Published private(set) var detectedLanguage: String?
     @Published var target = "zh-Hans" { didSet { if target != oldValue { cancel() } } }
     @Published private(set) var output = ""
+    @Published private(set) var dictionaryEntry: WordDictionaryEntry?
+    @Published var viewMode: TranslationOutputDisplayMode = .detailed
+    @Published private(set) var historyBack: [String] = []
+    @Published private(set) var historyForward: [String] = []
     @Published private(set) var phase: TranslationFlowPhase = .idle
     @Published private(set) var active: TranslationWork?
     private var recognitionID: UUID?
     /// The text sample the current detection came from; typing past it does not run recognition again.
     private var detectionSample: String?
     private var outputWork: TranslationWork?
-    var outputIsCurrent: Bool { outputWork.map { $0.text == input && $0.source == source && $0.target == target } ?? false }
+    var canGoBack: Bool { !historyBack.isEmpty }
+    var canGoForward: Bool { !historyForward.isEmpty }
+    var outputIsCurrent: Bool {
+        outputWork.map { work in
+            work.source == source && work.target == target
+        } ?? false
+    }
     private func updateHasContent() {
         let next = input.contains { !$0.isWhitespace }
         if next != hasTranslatableContent { hasTranslatableContent = next }
     }
 
-    func begin(engine: TranslationEngineChoice) -> TranslationWork? {
+    func begin(engine: TranslationEngineChoice, overrideText: String? = nil, detailedWord: Bool = false) -> TranslationWork? {
         cancel()
-        guard hasTranslatableContent else { return nil }
-        guard input.utf8.count <= 128 * 1024 else { phase = .failed("原文过长，请缩短后重试。"); return nil }
+        let text = overrideText ?? input
+        guard text.contains(where: { !$0.isWhitespace }) else { return nil }
+        guard text.utf8.count <= 128 * 1024 else { phase = .failed("原文过长，请缩短后重试。"); return nil }
         guard source != target else { phase = .failed("请选择不同的源语言和目标语言。"); return nil }
-        let work = TranslationWork(id: UUID(), text: input, source: source, target: target, engine: engine)
+        let work = TranslationWork(id: UUID(), text: text, source: source, target: target, engine: engine, detailedWord: detailedWord)
         active = work
         phase = .translating
         return work
@@ -69,9 +103,17 @@ enum TranslationFlowPhase: Equatable { case idle, recognizing, translating, reso
     }
     func isCurrent(_ work: TranslationWork) -> Bool { active == work }
     func startConfirmed(_ work: TranslationWork) { if isCurrent(work) { phase = .translating } }
-    func complete(_ work: TranslationWork, text: String) {
+    func complete(_ work: TranslationWork, text: String, dictionary: WordDictionaryEntry? = nil) {
         guard isCurrent(work) else { return }
-        outputWork = work; output = text; active = nil; phase = .idle
+        outputWork = work
+        output = text
+        dictionaryEntry = dictionary
+        active = nil
+        phase = .idle
+    }
+    func enrichCompleted(_ work: TranslationWork, dictionary: WordDictionaryEntry) {
+        guard outputWork == work, active == nil else { return }
+        dictionaryEntry = dictionary
     }
     func fail(_ work: TranslationWork, message: String) {
         guard isCurrent(work) else { return }
@@ -82,6 +124,30 @@ enum TranslationFlowPhase: Equatable { case idle, recognizing, translating, reso
     private func clearOutputState() {
         if outputWork != nil { outputWork = nil }
         if !output.isEmpty { output = "" }
+        if dictionaryEntry != nil { dictionaryEntry = nil }
+    }
+    func pushHistory(_ term: String) {
+        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, historyBack.last != trimmed else { return }
+        historyBack.append(trimmed)
+        if historyBack.count > 32 { historyBack.removeFirst() }
+        historyForward.removeAll()
+    }
+    func popBack(currentTerm: String) -> String? {
+        guard let previous = historyBack.popLast() else { return nil }
+        let current = currentTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !current.isEmpty { historyForward.append(current) }
+        return previous
+    }
+    func popForward(currentTerm: String) -> String? {
+        guard let next = historyForward.popLast() else { return nil }
+        let current = currentTerm.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !current.isEmpty { historyBack.append(current) }
+        return next
+    }
+    func clearHistory() {
+        historyBack.removeAll()
+        historyForward.removeAll()
     }
     func markOutputStale() { outputWork = nil; objectWillChange.send() }
     /// Called on every keystroke, so it only publishes when there was something to cancel.
