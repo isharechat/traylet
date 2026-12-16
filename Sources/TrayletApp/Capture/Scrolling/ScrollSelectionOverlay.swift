@@ -353,15 +353,19 @@ enum ScrollHUDLayout {
     }
 
     func close() {
+        hudBacking?.detach()
+        hudBacking = nil
         hudPanel?.orderOut(nil)
+        hudPanel?.contentView = nil
         hudPanel?.close()
         hudPanel = nil
-        hudBacking = nil
 
         panel?.orderOut(nil)
+        panel?.contentView = nil
         panel?.close()
         panel = nil
         canvas = nil
+        model.previewThumbnail = nil
     }
 
     private func updateSelectionMetrics(_ rect: CGRect?) {

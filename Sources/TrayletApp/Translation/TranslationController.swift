@@ -56,6 +56,10 @@ import TrayletCore
     private var phraseTask: Task<Void, Never>?
     private var recognitionTask: Task<Void, Never>?
     private var enrichmentTask: Task<Void, Never>?
+    private var idleReleaseTask: Task<Void, Never>?
+    private var savedPanelFrame: NSRect?
+    var idleReleaseDelay: Duration = .seconds(10)
+    var hasBuiltPanelForTesting: Bool { panel != nil }
     private var observers: Set<AnyCancellable> = []
     private var suppressAutoSpeakOnce = false
     private var hasCustomInputHeight = false
@@ -250,6 +254,8 @@ import TrayletCore
     }
 
     func present(text: String = "", image: RasterImage? = nil, decoded: CGImage? = nil, sourceImage: RasterImage? = nil, autoSubmit: Bool = false) {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         cancel(); notice = ""; accessibilityNotice = false; selectedEngine = configuration.engine
         lastPlainEngine = nil; flow.viewMode = .detailed
         flow.clearHistory()
@@ -262,7 +268,15 @@ import TrayletCore
         updateMinimumSize()
         if createdNewPanel {
             isProgrammaticMove = true
-            activePanel.center()
+            if let saved = savedPanelFrame {
+                let visible = SelectionPopoverGeometry.targetScreenVisibleFrame(anchorRect: nil, mousePoint: NSPoint(x: saved.midX, y: saved.midY))
+                let size = NSSize(width: max(activePanel.minSize.width, saved.width), height: max(activePanel.minSize.height, saved.height))
+                let clampedX = min(max(saved.origin.x, visible.minX), max(visible.minX, visible.maxX - size.width))
+                let clampedY = min(max(saved.origin.y, visible.minY), max(visible.minY, visible.maxY - size.height))
+                activePanel.setFrame(NSRect(origin: NSPoint(x: clampedX, y: clampedY), size: size), display: false)
+            } else {
+                activePanel.center()
+            }
             isProgrammaticMove = false
         }
         applyPinState()
@@ -272,6 +286,8 @@ import TrayletCore
     }
 
     func presentSelection(text: String, anchorRect: CGRect?, mousePoint: CGPoint, accessibilityNotice: Bool = false) {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         let wasVisible = isPresented
         let analysis = WordQueryAnalyzer.analyze(text, splitIdentifiers: configuration.splitCodeIdentifiers)
         let wantsDetailed = configuration.detailedWordEnabled && analysis.isWordOrPhrase
@@ -379,9 +395,45 @@ import TrayletCore
         return task
     }
     func close() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         cancel()
         isPinned = false
         panel?.orderOut(nil)
+        let delay = idleReleaseDelay
+        idleReleaseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.releaseDormantResources()
+        }
+    }
+
+    func releaseDormantResources() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
+        guard !isPresented, !preparingResources,
+              requestTask == nil, recognitionTask == nil, phraseTask == nil, enrichmentTask == nil else {
+            return
+        }
+        if let panel {
+            savedPanelFrame = panel.frame
+        }
+        if let dismissal {
+            NotificationCenter.default.removeObserver(dismissal)
+            self.dismissal = nil
+        }
+        backing?.detach()
+        backing = nil
+        if let panel {
+            panel.delegate = nil
+            panel.contentView = nil
+            panel.close()
+            self.panel = nil
+        }
+        lastSourceImage = nil
+        flow.clearHistory()
+        identifierPhraseOutput = nil
+        MemoryReclaimer.reclaimDeferred()
     }
     var isPresented: Bool { panel?.isVisible == true }
     func windowDidMove(_ notification: Notification) {

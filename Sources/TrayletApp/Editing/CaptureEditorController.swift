@@ -146,18 +146,26 @@ import UniformTypeIdentifiers
 
     func windowWillClose(_ notification:Notification) {
         guard let closing = notification.object as? NSWindow, panel === closing else { return }
-        canvas?.cancelViewInteraction(); canvas?.colorPanel.close()
+        canvas?.colorPanel.close()
+        canvas?.releaseResources()
+        closing.contentView = nil
         panel = nil; canvas = nil
+        EditingTextLayout.clearCache()
+        EditingRenderer.clearCache()
+        MemoryReclaimer.reclaimDeferred()
         onComplete?()
     }
 
     func cancel(restoreFocus:Bool = true) {
         guard let old = panel else { return }
-        canvas?.cancelViewInteraction()
         canvas?.colorPanel.close()
+        canvas?.releaseResources()
         panel = nil; canvas = nil
         old.delegate = nil
-        old.orderOut(nil); old.close()
+        old.orderOut(nil); old.contentView = nil; old.close()
+        EditingTextLayout.clearCache()
+        EditingRenderer.clearCache()
+        MemoryReclaimer.reclaimDeferred()
         if restoreFocus { onComplete?() }
     }
 

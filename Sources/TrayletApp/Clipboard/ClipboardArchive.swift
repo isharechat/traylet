@@ -22,26 +22,26 @@ actor ClipboardArchive: ClipboardArchiving {
     private var latestFavoritesRevision: UInt64 = 0
     static let favoritesLimit = 200
     private var damaged = false
-    /// Tamper-proof validation cache: skips re-running ImageIO/UTF-8/SHA-256 on entries whose exact items and digest match a previously validated entry.
-    private var validatedHistory: [UUID: ClipboardEntry] = [:]
-    private var validatedFavorites: [UUID: ClipboardEntry] = [:]
+    /// Tamper-proof validation cache: skips re-running ImageIO/UTF-8 on entries whose exact items and digest match a previously verified SHA-256 digest.
+    private var validatedHistory: [UUID: String] = [:]
+    private var validatedFavorites: [UUID: String] = [:]
     init(directory: URL) { self.directory = directory }
 
-    private func validate(_ entries: [ClipboardEntry], limit: Int, requireFavorite: Bool, cache: inout [UUID: ClipboardEntry]) -> Bool {
+    private func validate(_ entries: [ClipboardEntry], limit: Int, requireFavorite: Bool, cache: inout [UUID: String]) -> Bool {
         guard entries.count <= limit else { return false }
         var total = 0
-        var nextCache: [UUID: ClipboardEntry] = Dictionary(minimumCapacity: entries.count)
+        var nextCache: [UUID: String] = Dictionary(minimumCapacity: entries.count)
         for entry in entries {
             if requireFavorite && !entry.favorite { return false }
             let size = entry.byteCount
             total += size
             guard total <= ClipboardPolicy.totalBytes else { return false }
-            if let prior = cache[entry.id], prior.digest == entry.digest, prior.items == entry.items {
-                nextCache[entry.id] = prior
-                continue
+            let computedDigest = ClipboardPolicy.digest(entry.items)
+            guard computedDigest == entry.digest else { return false }
+            if cache[entry.id] != computedDigest {
+                guard ClipboardPolicy.valid(entry.items) else { return false }
             }
-            guard ClipboardPolicy.valid(entry.items), entry.digest == ClipboardPolicy.digest(entry.items) else { return false }
-            nextCache[entry.id] = entry
+            nextCache[entry.id] = computedDigest
         }
         cache = nextCache
         return true
@@ -72,7 +72,7 @@ actor ClipboardArchive: ClipboardArchiving {
         try clearStore(Self.favoritesSpec, revision: revision, latestRevision: &latestFavoritesRevision, cache: &validatedFavorites)
     }
 
-    private func loadStore(_ spec: StoreSpec, cache: inout [UUID: ClipboardEntry]) throws -> [ClipboardEntry] {
+    private func loadStore(_ spec: StoreSpec, cache: inout [UUID: String]) throws -> [ClipboardEntry] {
         let dir = try openDirectory(); defer { Darwin.close(dir) }
         try cleanTemporaryFiles(dir)
         if spec.isHistory, try names(dir).contains(where: { $0.hasPrefix(spec.damagedPrefix) && $0.hasSuffix(".json") }) {
@@ -85,13 +85,13 @@ actor ClipboardArchive: ClipboardArchiving {
         do { data = try read(fd, limit: 48 * 1_024 * 1_024) }
         catch { if spec.isHistory { damaged = true }; throw error }
         do {
-            let value = try JSONDecoder().decode(Envelope.self, from: data)
+            let value = try autoreleasepool { try JSONDecoder().decode(Envelope.self, from: data) }
             guard value.version == 2, value.entries.count <= spec.limit,
                   value.entries.allSatisfy({ (!spec.requireFavorite || $0.favorite) && ClipboardPolicy.valid($0.items) && $0.digest == ClipboardPolicy.digest($0.items) }),
                   Set(value.entries.map(\.id)).count == value.entries.count,
                   Set(value.entries.map(\.digest)).count == value.entries.count,
                   value.entries.reduce(0, { $0 + $1.byteCount }) <= ClipboardPolicy.totalBytes else { throw Failure.damaged }
-            cache = Dictionary(uniqueKeysWithValues: value.entries.map { ($0.id, $0) })
+            cache = Dictionary(uniqueKeysWithValues: value.entries.map { ($0.id, $0.digest) })
             return value.entries
         } catch {
             if spec.isHistory { damaged = true }
@@ -99,7 +99,7 @@ actor ClipboardArchive: ClipboardArchiving {
             throw Failure.damaged
         }
     }
-    private func replaceStore(_ spec: StoreSpec, entries: [ClipboardEntry], revision: UInt64, latestRevision: inout UInt64, cache: inout [UUID: ClipboardEntry]) throws {
+    private func replaceStore(_ spec: StoreSpec, entries: [ClipboardEntry], revision: UInt64, latestRevision: inout UInt64, cache: inout [UUID: String]) throws {
         guard revision > latestRevision else { return }; latestRevision = revision
         if spec.isHistory { guard !damaged else { throw Failure.damaged } }
         guard validate(entries, limit: spec.limit, requireFavorite: spec.requireFavorite, cache: &cache) else { throw Failure.damaged }
@@ -107,9 +107,10 @@ actor ClipboardArchive: ClipboardArchiving {
         if spec.isHistory, try names(dir).contains(where: { $0.hasPrefix(spec.damagedPrefix) && $0.hasSuffix(".json") }) {
             damaged = true; throw Failure.damaged
         }
-        try atomicWrite(JSONEncoder().encode(Envelope(version: 2, entries: entries)), name: spec.fileName, directory: dir)
+        let encoded = try autoreleasepool { try JSONEncoder().encode(Envelope(version: 2, entries: entries)) }
+        try atomicWrite(encoded, name: spec.fileName, directory: dir)
     }
-    private func clearStore(_ spec: StoreSpec, revision: UInt64, latestRevision: inout UInt64, cache: inout [UUID: ClipboardEntry]) throws {
+    private func clearStore(_ spec: StoreSpec, revision: UInt64, latestRevision: inout UInt64, cache: inout [UUID: String]) throws {
         guard revision > latestRevision else { return }; latestRevision = revision
         let dir = try openDirectory(); defer { Darwin.close(dir) }
         try remove(spec.fileName, directory: dir)

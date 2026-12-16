@@ -175,6 +175,7 @@ import TrayletCore
     }
 
     func launch() {
+        URLCache.shared = URLCache(memoryCapacity: 0, diskCapacity: 0)
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         NSApp.applicationIconImage = Brand.icon
         item.button?.image = Brand.mark()
@@ -405,7 +406,16 @@ import TrayletCore
             english: english,
             onLater: { [weak self] in self?.recoveryWindow?.close() }))
         Self.setGlassContent(hosting, on: window, backing: &recoveryBacking)
-        regularWindows.present(window, kind: .permissionRecovery, show: presentRegularWindow)
+        regularWindows.present(window, kind: .permissionRecovery, onClose: { [weak self] in
+            self?.handleRecoveryClosed()
+        }, show: presentRegularWindow)
+    }
+    private func handleRecoveryClosed() {
+        recoveryBacking?.detach()
+        recoveryBacking = nil
+        recoveryWindow?.contentView = nil
+        recoveryWindow = nil
+        MemoryReclaimer.reclaimDeferred()
     }
     private func requestScreenRecording() {
         permissionStatus.requestScreenRecording()
@@ -439,6 +449,11 @@ import TrayletCore
     private func handleWelcomeClosed() {
         authorizationTimer?.invalidate()
         authorizationTimer = nil
+        welcomeBacking?.detach()
+        welcomeBacking = nil
+        welcome?.contentView = nil
+        welcome = nil
+        MemoryReclaimer.reclaimDeferred()
     }
     private func showWelcome() {
         if welcome == nil {
@@ -514,8 +529,10 @@ import TrayletCore
         terminating = true
         regularWindows.prepareForTermination()
         authorizationTimer?.invalidate(); authorizationTimer = nil
-        welcome?.close(); welcome = nil; welcomeBacking = nil
-        recoveryWindow?.close(); recoveryWindow = nil; recoveryBacking = nil
+        welcomeBacking?.detach(); welcomeBacking = nil
+        welcome?.contentView = nil; welcome?.close(); welcome = nil
+        recoveryBacking?.detach(); recoveryBacking = nil
+        recoveryWindow?.contentView = nil; recoveryWindow?.close(); recoveryWindow = nil
         progress?.close(); progress = nil
         clipboardEditing.abandon(); capture.cancel(); scrollCapture.cancel()
         editor.cancel(restoreFocus: false); editor.closeFloatingPanels()

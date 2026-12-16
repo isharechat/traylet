@@ -73,6 +73,8 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
     var windowTitle: String { L("OCR 识别") }
     var isPresented: Bool { panel?.isVisible == true }
     var windowLevel: NSWindow.Level? { panel?.level }
+    var hasBuiltPanelForTesting: Bool { panel != nil }
+    var idleReleaseDelay: Duration = .seconds(10)
     private(set) var isChoosingImage = false
     var recognitionTaskHandle: Task<Void, Never>? { recognitionTask }
     var liveTextTaskHandle: Task<Void, Never>? { liveTextTask }
@@ -97,6 +99,7 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
     private var dismissal: NSObjectProtocol?
     private var recognitionTask: Task<Void, Never>?
     private var liveTextTask: Task<Void, Never>?
+    private var idleReleaseTask: Task<Void, Never>?
     private var operationID: UUID?
     private var decodedImage: CGImage?
     private var observers: Set<AnyCancellable> = []
@@ -138,6 +141,8 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
         autoRecognize: Bool = true,
         elevatedAboveEditor: Bool = false
     ) {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         ensurePanel()
         if let panel {
             if elevatedAboveEditor {
@@ -158,11 +163,15 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
             } else {
                 phase = text.isEmpty ? .idle : .ready
             }
+        } else if let existing = self.image, self.previewImage == nil {
+            self.previewImage = NSImage(data: existing.pngData)
         }
         if let panel { presentWindow(panel) }
     }
 
     func setImage(_ image: RasterImage, decoded: CGImage? = nil) {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         cancelLiveTextAnalysis()
         let imageID = UUID()
         self.liveTextImageID = imageID
@@ -429,6 +438,8 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
     }
 
     func close() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         isChoosingImage = false
         if let panel {
             if let sheet = panel.attachedSheet {
@@ -439,6 +450,41 @@ struct VisionKitLiveTextAnalyzer: LiveTextAnalyzing {
             panel.collectionBehavior = []
         }
         cancel()
+        decodedImage = nil
+        previewImage = nil
+        let delay = idleReleaseDelay
+        idleReleaseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.releaseDormantResources()
+        }
+    }
+
+    func releaseDormantResources() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
+        guard !isPresented, !isChoosingImage, recognitionTask == nil, liveTextTask == nil else { return }
+        if let dismissal {
+            NotificationCenter.default.removeObserver(dismissal)
+            self.dismissal = nil
+        }
+        backing?.detach()
+        backing = nil
+        if let panel {
+            panel.delegate = nil
+            panel.contentView = nil
+            panel.close()
+            self.panel = nil
+        }
+        image = nil
+        decodedImage = nil
+        previewImage = nil
+        liveTextAnalysis = nil
+        text = ""
+        rawText = ""
+        phase = .idle
+        notice = ""
+        MemoryReclaimer.reclaimDeferred()
     }
 
     func windowWillClose(_ notification: Notification) {

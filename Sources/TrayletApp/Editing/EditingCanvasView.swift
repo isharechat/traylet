@@ -116,6 +116,18 @@ import SwiftUI
         if case .pan = drag { drag = nil }
         return super.resignFirstResponder()
     }
+    func releaseResources() {
+        cancelViewInteraction()
+        observation?.cancel(); observation = nil
+        languageObservation?.cancel(); languageObservation = nil
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didResignActiveNotification, object: nil)
+        compositeImage = nil
+        compositeVersion = nil
+        session.onViewportChange = nil
+        toolbar?.removeFromSuperview()
+        options?.removeFromSuperview()
+    }
     func cancelViewInteraction(preservingSelection:Bool = false) {
         // A live first selection is provisional until mouseUp. Losing focus must not leave it
         // exportable, and a later mouseUp must not complete a translation capture accidentally.

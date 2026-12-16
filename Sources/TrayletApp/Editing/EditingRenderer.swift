@@ -152,6 +152,7 @@ import TrayletCore
 
     private struct KernelKey: Hashable { let radius: Int; let sigmaBits: UInt64 }
     private static var kernelCache: [KernelKey: [Float]] = [:]
+    static func clearCache() { kernelCache.removeAll(keepingCapacity: false) }
     private static func gaussianKernel(sigma: CGFloat) -> [Float] {
         let radius = Int(ceil(sigma * 3))
         let key = KernelKey(radius: radius, sigmaBits: Double(sigma).bitPattern)

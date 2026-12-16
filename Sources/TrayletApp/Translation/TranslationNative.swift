@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import Foundation
 import SwiftUI
 import Translation
@@ -104,18 +105,95 @@ struct TranslationVisionOCR: TranslationRecognizing {
     /// Cancellation stops awaiting callers promptly; it cannot force this processor to return.
     typealias Processor = @Sendable (CGImage, VNRecognizeTextRequest) throws -> String
     private let processor: Processor
+    private let useOutOfProcessWorker: Bool
+    private let workerURLOverride: URL?
     private static let queue = DispatchQueue(label: "Traylet.Translation.Vision", qos: .userInitiated)
-    init(processor: @escaping Processor = Self.process) { self.processor = processor }
+    init() {
+        self.processor = Self.process
+        self.useOutOfProcessWorker = true
+        self.workerURLOverride = nil
+    }
+    init(processor: @escaping Processor) {
+        self.processor = processor
+        self.useOutOfProcessWorker = false
+        self.workerURLOverride = nil
+    }
+    init(workerExecutableURL: URL?) {
+        self.processor = Self.process
+        self.useOutOfProcessWorker = true
+        self.workerURLOverride = workerExecutableURL
+    }
+
+    static func resolvedWorkerExecutableURL(override: URL? = nil) -> URL? {
+        if let override {
+            return FileManager.default.isExecutableFile(atPath: override.path) ? override : nil
+        }
+        guard let executableURL = Bundle.main.executableURL,
+              executableURL.lastPathComponent == "Traylet",
+              FileManager.default.isExecutableFile(atPath: executableURL.path) else {
+            return nil
+        }
+        return executableURL
+    }
+
+    static func runWorkerCLI() -> Int32 {
+        let maxInputBytes = 128 * 1_024 * 1_024
+        var inputData = Data()
+        while true {
+            let chunk = FileHandle.standardInput.readData(ofLength: 65_536)
+            if chunk.isEmpty { break }
+            guard inputData.count + chunk.count <= maxInputBytes else { return 4 }
+            inputData.append(chunk)
+        }
+        guard !inputData.isEmpty else { return 4 }
+        do {
+            let text: String = try autoreleasepool {
+                guard let source = CGImageSourceCreateWithData(inputData as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+                      let pixels = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                    throw FeatureIssue.invalidInput("无法读取截图。")
+                }
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = true
+                request.automaticallyDetectsLanguage = true
+                return try process(pixels, request)
+            }
+            guard text.utf8.count <= 128 * 1_024 else { return 3 }
+            try? FileHandle.standardOutput.write(contentsOf: Data(text.utf8))
+            return 0
+        } catch let issue as FeatureIssue {
+            if case .invalidInput("识别文字过长。") = issue { return 3 }
+            return 4
+        } catch {
+            return 1
+        }
+    }
 
     func recognize(_ image: RasterImage) async throws -> String {
-        try await recognize(input: .encoded(image.pngData))
+        if useOutOfProcessWorker, let workerURL = Self.resolvedWorkerExecutableURL(override: workerURLOverride) {
+            return try await recognizeOutOfProcess(pngData: image.pngData, workerURL: workerURL)
+        }
+        return try await recognize(input: .encoded(image.pngData))
     }
     func recognize(_ image: RasterImage, decoded: CGImage) async throws -> String {
         try Task.checkCancellation()
         guard decoded.width == image.width, decoded.height == image.height else {
             throw FeatureIssue.invalidInput("图片尺寸不匹配。")
         }
+        if useOutOfProcessWorker, let workerURL = Self.resolvedWorkerExecutableURL(override: workerURLOverride) {
+            return try await recognizeOutOfProcess(pngData: image.pngData, workerURL: workerURL)
+        }
         return try await recognize(input: .decoded(decoded))
+    }
+    private func recognizeOutOfProcess(pngData: Data, workerURL: URL) async throws -> String {
+        try Task.checkCancellation()
+        let job = WorkerJob(pngData: pngData, workerURL: workerURL)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                job.install(continuation)
+                Self.queue.async { autoreleasepool { job.run() } }
+            }
+        } onCancel: { job.cancel() }
     }
     private func recognize(input: Job.Input) async throws -> String {
         try Task.checkCancellation()
@@ -181,7 +259,7 @@ struct TranslationVisionOCR: TranslationRecognizing {
                 switch input {
                 case .decoded(let decoded): pixels = decoded
                 case .encoded(let data):
-                    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                    guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
                           let decoded = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
                         throw FeatureIssue.invalidInput("无法读取截图。")
                     }
@@ -207,6 +285,148 @@ struct TranslationVisionOCR: TranslationRecognizing {
                 let pending = self.continuation
                 self.continuation = nil
                 request = nil
+                return pending
+            }
+            continuation?.resume(with: result)
+        }
+    }
+
+    private final class WorkerJob: @unchecked Sendable {
+        private let lock = NSLock()
+        private var pngData: Data?
+        private var continuation: CheckedContinuation<String, any Error>?
+        private var process: Process?
+        private var cancelled = false
+        private let workerURL: URL
+        init(pngData: Data, workerURL: URL) {
+            self.pngData = pngData
+            self.workerURL = workerURL
+        }
+        func install(_ continuation: CheckedContinuation<String, any Error>) {
+            let wasCancelled = lock.withLock {
+                if cancelled { return true }
+                self.continuation = continuation
+                return false
+            }
+            if wasCancelled { continuation.resume(throwing: CancellationError()) }
+        }
+        func cancel() {
+            let pending = lock.withLock {
+                cancelled = true
+                pngData = nil
+                let pending = (continuation, process)
+                continuation = nil
+                process = nil
+                return pending
+            }
+            pending.0?.resume(throwing: CancellationError())
+            if let proc = pending.1, proc.isRunning {
+                proc.terminate()
+            }
+        }
+        func run() {
+            guard let data = lock.withLock({ let value = self.pngData; self.pngData = nil; return value }) else { return }
+            let proc = Process()
+            proc.executableURL = workerURL
+            proc.arguments = ["--vision-ocr"]
+            let inPipe = Pipe()
+            let outPipe = Pipe()
+            let errPipe = Pipe()
+            proc.standardInput = inPipe
+            proc.standardOutput = outPipe
+            proc.standardError = errPipe
+
+            let shouldRun = lock.withLock {
+                guard !cancelled else { return false }
+                self.process = proc
+                return true
+            }
+            guard shouldRun else {
+                Self.closePipes(inPipe, outPipe, errPipe)
+                return
+            }
+            do {
+                try proc.run()
+            } catch {
+                Self.closePipes(inPipe, outPipe, errPipe)
+                finish(.failure(FeatureIssue.unavailable("无法启动文字识别进程，请重试。")))
+                return
+            }
+            if lock.withLock({ cancelled }) {
+                if proc.isRunning { proc.terminate() }
+                Self.closePipes(inPipe, outPipe, errPipe)
+                proc.waitUntilExit()
+                return
+            }
+            try? inPipe.fileHandleForReading.close()
+            try? outPipe.fileHandleForWriting.close()
+            try? errPipe.fileHandleForWriting.close()
+
+            let writeHandle = inPipe.fileHandleForWriting
+            _ = fcntl(writeHandle.fileDescriptor, F_SETNOSIGPIPE, 1)
+            DispatchQueue.global(qos: .userInitiated).async {
+                do {
+                    try writeHandle.write(contentsOf: data)
+                } catch {}
+                try? writeHandle.close()
+            }
+
+            let maxOutBytes = 128 * 1_024
+            var outputData = Data()
+            var outputOversized = false
+            let readHandle = outPipe.fileHandleForReading
+            while true {
+                let chunk = readHandle.readData(ofLength: 16_384)
+                if chunk.isEmpty { break }
+                if outputData.count + chunk.count > maxOutBytes {
+                    outputOversized = true
+                    break
+                }
+                outputData.append(chunk)
+            }
+            try? readHandle.close()
+            try? errPipe.fileHandleForReading.close()
+
+            if outputOversized && proc.isRunning {
+                proc.terminate()
+            }
+            proc.waitUntilExit()
+
+            let wasCancelled = lock.withLock {
+                self.process = nil
+                return cancelled
+            }
+            if wasCancelled { return }
+            if outputOversized {
+                finish(.failure(FeatureIssue.invalidInput("识别文字过长。")))
+                return
+            }
+            switch proc.terminationStatus {
+            case 0:
+                guard let text = String(data: outputData, encoding: .utf8) else {
+                    finish(.failure(FeatureIssue.unavailable("无法识别截图文字，请重试。")))
+                    return
+                }
+                finish(.success(text))
+            case 3:
+                finish(.failure(FeatureIssue.invalidInput("识别文字过长。")))
+            case 4:
+                finish(.failure(FeatureIssue.invalidInput("无法读取截图。")))
+            default:
+                finish(.failure(FeatureIssue.unavailable("无法识别截图文字，请重试。")))
+            }
+        }
+        private static func closePipes(_ pipes: Pipe...) {
+            for pipe in pipes {
+                try? pipe.fileHandleForReading.close()
+                try? pipe.fileHandleForWriting.close()
+            }
+        }
+        private func finish(_ result: Result<String, any Error>) {
+            let continuation = lock.withLock {
+                let pending = self.continuation
+                self.continuation = nil
+                self.process = nil
                 return pending
             }
             continuation?.resume(with: result)

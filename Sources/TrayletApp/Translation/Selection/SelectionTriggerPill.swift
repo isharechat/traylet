@@ -16,10 +16,13 @@ import SwiftUI
     private var backing: GlassWindowBacking?
     private var autoHideTask: Task<Void, Never>?
     private var hoverTriggerTask: Task<Void, Never>?
+    private var idleReleaseTask: Task<Void, Never>?
     private var baseOrigin: CGPoint = .zero
     private var currentVisibleFrame: CGRect = .zero
     private(set) var isVisible = false
     private(set) var currentText = ""
+    var idleReleaseDelay: Duration = .seconds(10)
+    var hasBuiltPanelForTesting: Bool { panel != nil }
 
     private static let compactSize = CGSize(width: 36, height: 34)
     private static let expandedSize = CGSize(width: 98, height: 34)
@@ -30,6 +33,8 @@ import SwiftUI
     }
 
     func show(text: String, anchorRect: CGRect?, mousePoint: CGPoint, interaction: SelectionIconInteraction) {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         currentText = text
         model.interaction = interaction
         model.expanded = false
@@ -60,13 +65,39 @@ import SwiftUI
         isVisible = false
         currentText = ""
         panel?.orderOut(nil)
+        idleReleaseTask?.cancel()
+        let delay = idleReleaseDelay
+        idleReleaseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.releaseDormantResources()
+        }
+    }
+
+    func releaseDormantResources() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
+        guard !isVisible else { return }
+        backing?.detach()
+        backing = nil
+        if let panel {
+            panel.contentView = nil
+            panel.close()
+            self.panel = nil
+        }
     }
 
     func shutdown() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
         hide()
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
+        backing?.detach()
+        backing = nil
+        panel?.contentView = nil
         panel?.close()
         panel = nil
-        backing = nil
     }
 
     private func ensurePanel() {

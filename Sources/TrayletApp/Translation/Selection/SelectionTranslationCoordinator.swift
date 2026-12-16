@@ -39,6 +39,11 @@ import Combine
             return false
         }
 
+        monitor.hasPendingPresentation = { [weak self] in
+            guard let self else { return false }
+            return self.triggerPill.isVisible || self.pendingCapture != nil || self.evaluationTask != nil
+        }
+
         monitor.onAction = { [weak self] action in
             self?.handleGestureAction(action)
         }

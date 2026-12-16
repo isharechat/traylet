@@ -433,6 +433,18 @@ struct CopyIconButton: View {
             .receive(on: DispatchQueue.main).sink { [weak self] _ in MainActor.assumeIsolated { self?.apply() } }.store(in: &observers)
     }
     func replaceContent(_ view: NSView) { content.removeFromSuperview(); content = view; apply() }
+    func detach() {
+        observers.removeAll()
+        content.removeFromSuperview()
+        if let contentView = window?.contentView {
+            if #available(macOS 26, *), let glass = contentView as? NSGlassEffectView {
+                glass.contentView = nil
+            }
+            contentView.subviews.forEach { $0.removeFromSuperview() }
+        }
+        window?.contentView = nil
+        window = nil
+    }
     func apply() {
         guard let window else { return }
         content.removeFromSuperview()

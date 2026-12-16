@@ -21,6 +21,7 @@ import Combine
     private var appearanceObservation: AnyCancellable?
     private var localizationObservation: AnyCancellable?
     var isOpen: Bool { window?.isVisible == true }
+    var hasBuiltWindowForTesting: Bool { window != nil }
     var windowTitle: String { "Traylet · " + (localization.english ? "Settings" : "设置") }
 
     init(preferences: PreferencesStore, shortcuts: ShortcutManager, ocr: OCRConfiguration = OCRConfiguration(), translation: TranslationConfiguration, clipboard: ClipboardFeature, localization: Localization = .shared,
@@ -63,6 +64,11 @@ import Combine
         }
         actions.refreshLoginStatus()
         navigation.navigate(to: section)
+        if clipboard.controller.isHibernated {
+            Task { @MainActor [weak self] in
+                await self?.clipboard.controller.hydrateIfNeeded()
+            }
+        }
         if let window {
             if let regularWindows {
                 regularWindows.present(window, kind: .settings, show: presentWindow)
@@ -71,10 +77,25 @@ import Combine
             }
         }
     }
-    func close() { shortcuts.cancel(); ocr.cancel(); translation.cancel(); languagePacks.cancel(); window?.close() }
+    func close() {
+        shortcuts.cancel(); ocr.cancel(); translation.cancel(); languagePacks.cancel()
+        window?.close()
+        if window != nil {
+            tearDownWindow()
+        }
+    }
     func windowWillClose(_ notification: Notification) {
         shortcuts.cancel(); ocr.cancel(); translation.cancel(); languagePacks.cancel()
         regularWindows?.markClosed(.settings)
+        tearDownWindow()
+    }
+    private func tearDownWindow() {
+        backing?.detach()
+        backing = nil
+        window?.delegate = nil
+        window?.contentView = nil
+        window = nil
+        MemoryReclaimer.reclaimDeferred()
     }
     func windowDidResignKey(_ notification: Notification) {
         // A conflict alert may take key focus; preserve its three explicit choices.

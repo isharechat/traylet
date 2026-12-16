@@ -11,6 +11,7 @@ struct SelectionGestureRecognizer: Sendable {
 
     private var mouseDownPoint: CGPoint?
     private var draggedEnough = false
+    var hasActiveGesture: Bool { mouseDownPoint != nil }
 
     mutating func handleMouseDown(at point: CGPoint) {
         mouseDownPoint = point
@@ -58,22 +59,41 @@ struct SelectionGestureRecognizer: Sendable {
 }
 
 @MainActor final class GlobalSelectionMonitor {
+    struct EventSnapshot: Equatable, Sendable {
+        let type: NSEvent.EventType
+        let clickCount: Int
+        let optionHeld: Bool
+    }
+
+    nonisolated static func extractEventSnapshot(_ event: NSEvent) -> EventSnapshot {
+        let type = event.type
+        if type == .leftMouseUp {
+            return EventSnapshot(type: type, clickCount: event.clickCount, optionHeld: event.modifierFlags.contains(.option))
+        }
+        return EventSnapshot(type: type, clickCount: 0, optionHeld: false)
+    }
+
     var onAction: ((SelectionGestureAction) -> Void)?
     var isPointInsideOwnOverlay: ((CGPoint) -> Bool)?
+    var hasPendingPresentation: (() -> Bool)?
 
     private var recognizer = SelectionGestureRecognizer()
     private var mouseMonitor: Any?
     private var keyMonitor: Any?
     private var workspaceObserver: NSObjectProtocol?
     private var triggerMode: SelectionTriggerMode = .icon
+    private var activeMonitorMode: SelectionTriggerMode?
     private(set) var isRunning = false
 
     func update(enabled: Bool, triggerMode: SelectionTriggerMode) {
         self.triggerMode = triggerMode
         let shouldRun = enabled && triggerMode != .shortcutOnly && AccessibilitySelectedText.isTrusted
-        if shouldRun && !isRunning {
-            start()
-        } else if !shouldRun && isRunning {
+        if shouldRun {
+            if !isRunning || activeMonitorMode != triggerMode {
+                if isRunning { stop() }
+                start()
+            }
+        } else if isRunning {
             stop()
         }
     }
@@ -92,29 +112,46 @@ struct SelectionGestureRecognizer: Sendable {
             self.workspaceObserver = nil
         }
         recognizer.reset()
+        activeMonitorMode = nil
         isRunning = false
     }
 
     private func start() {
-        guard !isRunning else { return }
+        guard !isRunning, triggerMode != .shortcutOnly else { return }
 
-        let mouseMask: NSEvent.EventTypeMask = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .scrollWheel, .rightMouseDown]
+        let mode = triggerMode
+        let mouseMask: NSEvent.EventTypeMask = mode == .icon
+            ? [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .scrollWheel, .rightMouseDown]
+            : [.leftMouseDown, .leftMouseDragged, .leftMouseUp]
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: mouseMask) { [weak self] event in
-            let type = event.type
+            let snapshot = Self.extractEventSnapshot(event)
             let point = NSEvent.mouseLocation
-            let clickCount = event.clickCount
-            let optionHeld = event.modifierFlags.contains(.option)
-            Task { @MainActor [weak self] in
-                self?.processEvent(type: type, point: point, clickCount: clickCount, optionHeld: optionHeld)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.processEvent(type: snapshot.type, point: point, clickCount: snapshot.clickCount, optionHeld: snapshot.optionHeld)
+                }
+            } else {
+                Task { @MainActor [weak self] in
+                    self?.processEvent(type: snapshot.type, point: point, clickCount: snapshot.clickCount, optionHeld: snapshot.optionHeld)
+                }
             }
         }
         guard mouseMonitor != nil else { return }
+        activeMonitorMode = mode
         isRunning = true
 
-        keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in
-            let point = NSEvent.mouseLocation
-            Task { @MainActor [weak self] in
-                self?.processEvent(type: .keyDown, point: point, clickCount: 0, optionHeld: false)
+        if mode == .icon {
+            keyMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] _ in
+                let point = NSEvent.mouseLocation
+                if Thread.isMainThread {
+                    MainActor.assumeIsolated {
+                        self?.processEvent(type: .keyDown, point: point, clickCount: 0, optionHeld: false)
+                    }
+                } else {
+                    Task { @MainActor [weak self] in
+                        self?.processEvent(type: .keyDown, point: point, clickCount: 0, optionHeld: false)
+                    }
+                }
             }
         }
 
@@ -123,7 +160,7 @@ struct SelectionGestureRecognizer: Sendable {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            MainActor.assumeIsolated {
                 self?.recognizer.reset()
                 self?.onAction?(.dismissPendingIcon)
             }
@@ -132,6 +169,14 @@ struct SelectionGestureRecognizer: Sendable {
 
     private func processEvent(type: NSEvent.EventType, point: CGPoint, clickCount: Int, optionHeld: Bool) {
         guard isRunning else { return }
+        if type == .leftMouseDragged && !recognizer.hasActiveGesture {
+            return
+        }
+        if (type == .scrollWheel || type == .keyDown || type == .rightMouseDown)
+            && !recognizer.hasActiveGesture
+            && hasPendingPresentation?() != true {
+            return
+        }
         if isPointInsideOwnOverlay?(point) == true {
             return
         }

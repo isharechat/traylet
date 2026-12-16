@@ -3,6 +3,9 @@ import AppKit
 @main enum TrayletMain {
     static func main() {
         let arguments = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
+        if arguments == ["--vision-ocr"] {
+            exit(TranslationVisionOCR.runWorkerCLI())
+        }
         var evidence: URL?
         if arguments.count == 2, arguments[0] == "--v2-native-evidence", arguments[1].hasPrefix("/") {
             evidence = URL(fileURLWithPath: arguments[1], isDirectory: true)

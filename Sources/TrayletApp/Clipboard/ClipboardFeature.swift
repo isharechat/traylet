@@ -73,6 +73,9 @@ import UniformTypeIdentifiers
     private(set) var renderedDetailID: UUID?
     private let preferences: Task<Void, Never>
     private var pendingMutations: [UUID: Task<Void, Never>] = [:]
+    private var idleReleaseTask: Task<Void, Never>?
+    private var savedPanelFrame: NSRect?
+    var idleReleaseDelay: Duration = .seconds(10)
     private var dismissing = false
     private var shuttingDown = false
     init(directory: URL, source: (any ClipboardSource)? = nil, writer: (any ClipboardWriting)? = nil, archive: (any ClipboardArchiving)? = nil, clock: @escaping () -> Date = Date.init,
@@ -107,6 +110,10 @@ import UniformTypeIdentifiers
             }
         }.store(in: &imageObservations)
         // The application records for the whole run with no user on/off or pause; it passes autoStart to begin collecting here.
+        controller.onDidBackgroundMutation = { [weak self] in
+            guard let self, !self.isPresented, !self.shuttingDown else { return }
+            self.scheduleIdleRelease()
+        }
         if autoStart { Task { await start(poll: true) } }
     }
     /// Starts the run's recording. Recording is always on and needs no per-run confirmation; the
@@ -116,6 +123,9 @@ import UniformTypeIdentifiers
         await preferences.value
         guard !shuttingDown, !Task.isCancelled else { return }
         await controller.enable(poll: poll)
+        if !shuttingDown, !isPresented {
+            scheduleIdleRelease()
+        }
     }
     /// Double-click / Return on a row: copy it, and close the window only when the copy really succeeded.
     func copyAndClose(_ id: UUID) {
@@ -132,10 +142,14 @@ import UniformTypeIdentifiers
         isPresented = false
         removeOutsideClickMonitors()
         imageEditing.cancel()
+        detailHosting?.rootView = AnyView(EmptyView())
+        renderedDetailID = nil
         hideDetailPanel()
         isWindowFocused = false
         if let panel { dismissWindow(panel) }
         controller.kindFilter = .all
+        ClipboardThumbnails.clear()
+        scheduleIdleRelease()
     }
     func dismissTopmost() {
         dismiss()
@@ -225,6 +239,14 @@ import UniformTypeIdentifiers
     }
     func present() {
         guard !shuttingDown else { return }
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
+        if controller.isHibernated {
+            Task { @MainActor [weak self] in
+                await self?.controller.hydrateIfNeeded()
+                self?.syncDetailPanel()
+            }
+        }
         wantsSearchFocus = true
         let createdNewPanel = panel == nil
         if panel == nil {
@@ -237,6 +259,9 @@ import UniformTypeIdentifiers
                 window.standardWindowButton(button)?.isHidden = true
             }
             window.isMovableByWindowBackground = true
+            if let savedPanelFrame {
+                window.setFrame(savedPanelFrame, display: false)
+            }
             panel = window
             observations.append(FloatingWindow.hideOnResignKey(
                 window,
@@ -276,7 +301,7 @@ import UniformTypeIdentifiers
         refreshTitle()
         ensureDetailPanel()
         if let panel {
-            positionPanelForPresentation(panel, newlyCreated: createdNewPanel)
+            positionPanelForPresentation(panel, newlyCreated: createdNewPanel && savedPanelFrame == nil)
             isPresented = true
             panel.contentView?.layoutSubtreeIfNeeded()
             presentWindow(panel)
@@ -552,10 +577,64 @@ import UniformTypeIdentifiers
         if let localClickMonitor { NSEvent.removeMonitor(localClickMonitor); self.localClickMonitor = nil }
         if let globalClickMonitor { NSEvent.removeMonitor(globalClickMonitor); self.globalClickMonitor = nil }
     }
+    private func removeAllObservations() {
+        for observer in observations {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        observations.removeAll()
+    }
+    private func scheduleIdleRelease() {
+        idleReleaseTask?.cancel()
+        guard !isPresented, !shuttingDown else { return }
+        let delay = idleReleaseDelay
+        idleReleaseTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.releaseDormantResources()
+        }
+    }
+    func releaseDormantResources() {
+        idleReleaseTask?.cancel()
+        idleReleaseTask = nil
+        guard !isPresented, !shuttingDown, !imageEditing.isPreparing else { return }
+        if let panel {
+            savedPanelFrame = panel.frame
+        }
+        removeAllObservations()
+        detailBacking?.detach()
+        detailBacking = nil
+        detailHosting = nil
+        if let detailPanel {
+            if let panel, detailPanel.parent === panel {
+                panel.removeChildWindow(detailPanel)
+            }
+            detailPanel.contentView = nil
+            detailPanel.close()
+            self.detailPanel = nil
+        }
+        backing?.detach()
+        backing = nil
+        searchField = nil
+        if let panel {
+            panel.contentView = nil
+            panel.close()
+            self.panel = nil
+        }
+        ClipboardThumbnails.clear()
+        controller.releaseCaches()
+        controller.hibernateIfHeavy()
+        MemoryReclaimer.reclaimDeferred()
+    }
     private func beginShutdown() {
-        shuttingDown = true; isPresented = false; removeOutsideClickMonitors(); imageEditing.cancel(); controller.stop()
+        shuttingDown = true; isPresented = false
+        idleReleaseTask?.cancel(); idleReleaseTask = nil
+        removeOutsideClickMonitors(); removeAllObservations(); imageEditing.cancel(); controller.stop()
         hideDetailPanel()
-        detailPanel?.close(); panel?.close()
+        detailBacking?.detach(); detailBacking = nil; detailHosting = nil
+        backing?.detach(); backing = nil; searchField = nil
+        detailPanel?.contentView = nil; detailPanel?.close(); detailPanel = nil
+        panel?.contentView = nil; panel?.close(); panel = nil
+        ClipboardThumbnails.clear()
     }
     func shutdown() { beginShutdown(); Task { await awaitPendingMutations(); await controller.shutdown() } }
     func shutdownAndWait() async {
@@ -1201,6 +1280,7 @@ private struct ClipboardDetailCopyButton: View {
             }
         }
         .formStyle(.grouped)
+        .task { await controller.hydrateIfNeeded() }
         .alert(L("清理普通历史？"), isPresented: $confirmClearRegularHistory) {
             Button(L("取消"), role: .cancel) {}
             Button(L("清理"), role: .destructive) { feature.runMutation { await controller.clear() } }
@@ -1373,12 +1453,15 @@ enum ClipboardThumbnails {
         let storage: NSCache<NSString, NSImage>
         init() {
             let cache = NSCache<NSString, NSImage>()
-            cache.countLimit = 120
-            cache.totalCostLimit = 32 * 1_024 * 1_024
+            cache.countLimit = 64
+            cache.totalCostLimit = 16 * 1_024 * 1_024
             storage = cache
         }
     }
     private static let cache = Cache()
+    nonisolated static func clear() {
+        cache.storage.removeAllObjects()
+    }
     nonisolated static func image(_ data: Data, key: String? = nil, maxPixels: Int) async -> NSImage? {
         let cacheKey = key.map { "\($0):\(maxPixels)" as NSString }
         if let cacheKey, let hit = cache.storage.object(forKey: cacheKey) { return hit }

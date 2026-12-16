@@ -8,9 +8,13 @@ import Combine
         didSet {
             visibleEntriesCache = nil
             if !displays.isEmpty {
-                let ids = Set(entries.map(\.id))
-                if displays.keys.contains(where: { !ids.contains($0) }) {
-                    displays = displays.filter { ids.contains($0.key) }
+                if entries.isEmpty {
+                    displays.removeAll(keepingCapacity: false)
+                } else {
+                    let ids = Set(entries.map(\.id))
+                    if displays.keys.contains(where: { !ids.contains($0) }) {
+                        displays = displays.filter { ids.contains($0.key) }
+                    }
                 }
             }
         }
@@ -29,6 +33,12 @@ import Combine
     @Published private(set) var pendingDeletionID: UUID?
     @Published private(set) var message: String?
     @Published private(set) var canRetryFavoritesLoading = false
+    @Published private(set) var isHibernated = false
+    static let defaultHibernationThresholdBytes = 4 * 1_024 * 1_024
+    var onDidBackgroundMutation: (() -> Void)?
+    private var hydrationTask: Task<Void, Never>?
+    private var hydrationGeneration: UInt64 = 0
+    private var hibernatedTotalBytes = 0
     private let source: any ClipboardSource
     private let writer: any ClipboardWriting
     private let archive: (any ClipboardArchiving)?
@@ -103,6 +113,7 @@ import Combine
     func enable(poll: Bool = false) async {
         guard !enabled else { return }
         enabled = true; lifecycle &+= 1; runRevision &+= 1
+        isHibernated = false; hibernatedTotalBytes = 0; hydrationTask?.cancel(); hydrationTask = nil
         favoritesLoaded = archive == nil
         canRetryFavoritesLoading = false
         let run = runRevision
@@ -201,10 +212,98 @@ import Combine
         if value || ignoringNextCopy { baseline = source.generation }
         ignoringNextCopy = value
     }
+    func releaseCaches() {
+        displays.removeAll(keepingCapacity: false)
+        visibleEntriesCache = nil
+    }
+
+    func hibernateIfHeavy(thresholdBytes: Int = ClipboardController.defaultHibernationThresholdBytes) {
+        guard enabled, !isHibernated, bodyReady, favoritesLoaded,
+              !historyNeedsPersistence, !favoritesNeedPersistence,
+              archive is ClipboardArchive else { return }
+        let totalBytes = entries.reduce(0) { $0 + $1.byteCount }
+        guard totalBytes > thresholdBytes else { return }
+        hibernatedTotalBytes = totalBytes
+        isHibernated = true
+        entries = []
+        displays.removeAll(keepingCapacity: false)
+        visibleEntriesCache = nil
+        MemoryReclaimer.reclaimDeferred()
+    }
+
+    func hydrateIfNeeded() async {
+        guard enabled, isHibernated, let archive else { return }
+        if let existing = hydrationTask {
+            await existing.value
+            return
+        }
+        let token = lifecycle
+        hydrationGeneration &+= 1
+        let gen = hydrationGeneration
+        let task = Task { @MainActor [weak self] in
+            guard let self, self.enabled, token == self.lifecycle, self.isHibernated else { return }
+            do {
+                let loaded = try await archive.load()
+                guard self.enabled, token == self.lifecycle, self.isHibernated else { return }
+                let savedFavorites = try await archive.loadFavorites()
+                guard self.enabled, token == self.lifecycle, self.isHibernated else { return }
+                self.entries = Self.mergeRestoredEntries(history: loaded, favorites: savedFavorites)
+                self.isHibernated = false
+                self.hibernatedTotalBytes = 0
+                self.needsBudgetPrune = true
+                self.prune()
+                self.reconcileVisibleSelection()
+                if self.historyNeedsPersistence { await self.persist() }
+            } catch {
+                guard self.enabled, token == self.lifecycle else { return }
+                self.isHibernated = false
+                self.hibernatedTotalBytes = 0
+                self.message = "本机历史无法读取，已隔离或暂停保存。可清空后重新开始。"
+            }
+        }
+        hydrationTask = task
+        await task.value
+        if hydrationGeneration == gen { hydrationTask = nil }
+    }
+
+    private static func mergeRestoredEntries(history: [ClipboardEntry], favorites savedFavorites: [ClipboardEntry]) -> [ClipboardEntry] {
+        var merged = history
+        var orderedIDs: [UUID] = []
+        for var favorite in savedFavorites {
+            favorite.favorite = true
+            if let index = merged.firstIndex(where: { $0.digest == favorite.digest }) {
+                merged[index].favorite = true
+                orderedIDs.append(merged[index].id)
+            } else {
+                merged.append(favorite)
+                orderedIDs.append(favorite.id)
+            }
+        }
+        let favorites = merged.filter(\.favorite)
+        let byID = Dictionary(uniqueKeysWithValues: favorites.map { ($0.id, $0) })
+        let orderedSet = Set(orderedIDs)
+        return orderedIDs.compactMap { byID[$0] }
+            + favorites.filter { !orderedSet.contains($0.id) }
+            + merged.filter { !$0.favorite }.sorted { $0.capturedAt > $1.capturedAt }
+    }
+
     func refresh() async {
         guard enabled else { return }
-        pruneIfNeeded()
-        if historyNeedsPersistence { await persist() }
+        if isHibernated {
+            let now = clock()
+            if shouldPrune(now: now) {
+                await hydrateIfNeeded()
+                guard enabled, !isHibernated else { return }
+                prune(now: now)
+                if historyNeedsPersistence { await persist() }
+                onDidBackgroundMutation?()
+            } else {
+                lastPruneNow = now
+            }
+        } else {
+            pruneIfNeeded()
+            if historyNeedsPersistence { await persist() }
+        }
         guard enabled else { return }
         let generation = source.generation
         guard generation != baseline else { return }
@@ -236,12 +335,17 @@ import Combine
             digest = ClipboardPolicy.digest(items)
         }
         guard let digest else { return }
+        if isHibernated {
+            await hydrateIfNeeded()
+            guard enabled, !isHibernated, !Task.isCancelled else { return }
+        }
         if message == "已忽略一次复制。" { message = nil }
         if let index = entries.firstIndex(where: { $0.digest == digest }) {
             var entry = entries.remove(at: index); entry.capturedAt = clock(); entry.application = snapshot.application
             entries.insert(entry, at: entry.favorite ? index : entries.prefix(while: \.favorite).count)
             if entry.favorite {
                 await persistFavorites()
+                onDidBackgroundMutation?()
                 return
             }
         } else {
@@ -249,6 +353,7 @@ import Combine
         }
         historyNeedsPersistence = true; needsBudgetPrune = true
         prune(); await persist()
+        onDidBackgroundMutation?()
     }
     func loadPreferences() async {
         guard let archive else { return }
@@ -256,6 +361,7 @@ import Combine
         catch { message = "剪贴板偏好无法读取，使用默认设置。" }
     }
     func updateSettings(_ value: ClipboardSettings) async {
+        await hydrateIfNeeded()
         let previousPolicy = settings.capturePolicy
         settingsRevision &+= 1; let settingsToken = settingsRevision
         settings = value; settings.normalize(); needsBudgetPrune = true; prune()
@@ -268,6 +374,7 @@ import Combine
     var orderedFavoriteIDs: [UUID] { entries.prefix(while: \.favorite).map(\.id) }
     /// Reorders the complete favorite set. A failed save keeps the intended order in memory.
     @discardableResult func reorderFavorites(_ ids: [UUID]) async -> Bool {
+        await hydrateIfNeeded()
         let current = orderedFavoriteIDs
         guard favoritesLoaded, query.isEmpty, kindFilter == .all, ids.count == current.count, Set(ids).count == ids.count, Set(ids) == Set(current) else { return false }
         if ids == current {
@@ -283,6 +390,7 @@ import Combine
     }
     /// Favoriting copies the content to a local file that retention and the history limits never remove.
     func toggleFavorite(_ id: UUID) async {
+        await hydrateIfNeeded()
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
         if !entries[index].favorite {
             let saved = entries.prefix(while: \.favorite)
@@ -313,6 +421,7 @@ import Combine
         await delete(id)
     }
     func delete(_ id: UUID) async {
+        await hydrateIfNeeded()
         let deleted = entries.first(where: { $0.id == id })
         let wasFavorite = deleted?.favorite == true
         let pendingFavoriteChange = !favoritesLoaded && deleted != nil
@@ -325,6 +434,7 @@ import Combine
     }
     /// Explicit, separately confirmed removal of every saved favorite, including the local file.
     func deleteAllFavorites() async {
+        await hydrateIfNeeded()
         canRetryFavoritesLoading = false
         entries.removeAll(where: \.favorite)
         reconcileVisibleSelection()
@@ -342,6 +452,7 @@ import Combine
         if historyNeedsPersistence { await persist() }
     }
     func clear() async {
+        await hydrateIfNeeded()
         persistenceRevision &+= 1; entries = entries.filter(\.favorite); selectedID = nil; selfGeneration = nil
         bodyReady = true
         historyNeedsPersistence = false; needsBudgetPrune = true
@@ -380,14 +491,25 @@ import Combine
         "剪贴板已被其他应用修改，请重试。",
         "复制失败，当前剪贴板可能已清空。"
     ]
-    func stop() { timer?.cancel(); timer = nil; enabled = false; ignoringNextCopy = false; canRetryFavoritesLoading = false; lifecycle &+= 1; runRevision &+= 1 }
+    func stop() {
+        timer?.cancel(); timer = nil; enabled = false; ignoringNextCopy = false; canRetryFavoritesLoading = false; lifecycle &+= 1; runRevision &+= 1
+        hydrationTask?.cancel(); hydrationTask = nil
+    }
     func shutdown() async {
+        let wasHibernated = isHibernated
+        if wasHibernated && (historyNeedsPersistence || favoritesNeedPersistence) {
+            await hydrateIfNeeded()
+        }
         stop(); let token = lifecycle
-        pruneIfNeeded()
-        if favoritesNeedPersistence && favoritesLoaded { await persistFavorites() }
-        if historyNeedsPersistence { await persist() }
+        if !isHibernated {
+            pruneIfNeeded()
+            if favoritesNeedPersistence && favoritesLoaded { await persistFavorites() }
+            if historyNeedsPersistence { await persist() }
+        }
         guard token == lifecycle else { return }
-        entries = []; selectedID = nil; pendingDeletionID = nil; bodyReady = false
+        isHibernated = false; hibernatedTotalBytes = 0
+        entries = []; displays.removeAll(keepingCapacity: false); visibleEntriesCache = nil
+        selectedID = nil; pendingDeletionID = nil; bodyReady = false
         favoritesLoaded = archive == nil
         favoritesNeedPersistence = false
         historyNeedsPersistence = false
@@ -395,13 +517,16 @@ import Combine
         nextExpirationCheck = nil; newestNonFavoriteCapture = nil; lastPruneNow = nil
         pendingFavoriteDigests.removeAll()
     }
-    /// O(1) fast path for idle 700ms polls: only scans entries when the budget changed, an item reached expiry, or the clock jumped.
-    private func pruneIfNeeded() {
-        let now = clock()
+    private func shouldPrune(now: Date) -> Bool {
         let clockWentBackward = lastPruneNow.map { now < $0 } ?? true
         let reachedExpiry = nextExpirationCheck.map { now >= $0 } ?? false
         let futureExceeded = newestNonFavoriteCapture.map { $0 > now.addingTimeInterval(60) } ?? false
-        if needsBudgetPrune || clockWentBackward || reachedExpiry || futureExceeded {
+        return needsBudgetPrune || clockWentBackward || reachedExpiry || futureExceeded
+    }
+    /// O(1) fast path for idle 700ms polls: only scans entries when the budget changed, an item reached expiry, or the clock jumped.
+    private func pruneIfNeeded() {
+        let now = clock()
+        if shouldPrune(now: now) {
             prune(now: now)
         } else {
             lastPruneNow = now

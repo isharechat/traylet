@@ -1,11 +1,26 @@
 import AppKit
+import ImageIO
 import SwiftUI
 
 /// The simplified, rounded icy-white shamrock (☘️) on the selected azure-blue tile. Full-color artwork is shared
 /// by every brand surface; the menu bar uses its complete silhouette so macOS can supply the correct contrast.
 @MainActor enum Brand {
     static let iconURL = Bundle.module.url(forResource: "TrayletAppIcon", withExtension: "png")!
-    static let icon = NSImage(contentsOf: iconURL)!
+    static let icon: NSImage = {
+        let image: NSImage
+        if let source = CGImageSourceCreateWithURL(iconURL as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+           let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+               kCGImageSourceCreateThumbnailFromImageAlways: true,
+               kCGImageSourceThumbnailMaxPixelSize: 256,
+               kCGImageSourceCreateThumbnailWithTransform: true
+           ] as CFDictionary) {
+            image = NSImage(cgImage: cgImage, size: NSSize(width: 128, height: 128))
+        } else {
+            image = NSImage(contentsOf: iconURL)!
+        }
+        image.isTemplate = false
+        return image
+    }()
 
     static func markPaths(in rect: NSRect) -> [NSBezierPath] {
         let s = min(rect.width, rect.height) / 100.0

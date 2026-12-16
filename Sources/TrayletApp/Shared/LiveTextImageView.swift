@@ -45,6 +45,17 @@ struct LiveTextImageView: NSViewRepresentable {
         return CGSize(width: width, height: height)
     }
 
+    static func dismantleNSView(_ nsView: LiveTextScrollView, coordinator: Coordinator) {
+        nsView.container.overlayView?.analysis = nil
+        nsView.container.overlayView?.trackingImageView = nil
+        nsView.container.imageView.image = nil
+        nsView.documentView = nil
+        nsView.onViewportSizeChange = nil
+        coordinator.lastAnalysis = nil
+        coordinator.onMagnificationChange = nil
+        coordinator.invalidateObservers()
+    }
+
     func applyUpdates(
         to container: LiveTextContainerView,
         scrollView: LiveTextScrollView? = nil,
@@ -100,8 +111,18 @@ struct LiveTextImageView: NSViewRepresentable {
         nonisolated(unsafe) private var endObserver: NSObjectProtocol?
 
         deinit {
-            if let startObserver { NotificationCenter.default.removeObserver(startObserver) }
-            if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+            invalidateObservers()
+        }
+
+        nonisolated func invalidateObservers() {
+            if let startObserver {
+                NotificationCenter.default.removeObserver(startObserver)
+                self.startObserver = nil
+            }
+            if let endObserver {
+                NotificationCenter.default.removeObserver(endObserver)
+                self.endObserver = nil
+            }
         }
 
         func observeMagnification(on scrollView: NSScrollView) {

@@ -122,6 +122,7 @@ struct EditingMark: Identifiable, Equatable {
         let boundsHeightBits: UInt64
     }
     private static var lineCache: [CacheKey: [CGRect]] = [:]
+    static func clearCache() { lineCache.removeAll(keepingCapacity: false) }
     static func font(_ mark:EditingMark) -> NSFont { .systemFont(ofSize:max(8,min(96,mark.style.fontSize)),weight:.semibold) }
     static func container(_ mark:EditingMark,in bounds:CGRect) -> CGRect {
         guard let p = mark.points.first else { return .zero }

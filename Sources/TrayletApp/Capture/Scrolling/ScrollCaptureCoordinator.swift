@@ -465,6 +465,11 @@ struct ScrollCaptureResult: @unchecked Sendable {
         observations.removeAll()
         session = nil
         overlay.close()
+        overlay.onStartCapture = nil
+        overlay.onFinishCapture = nil
+        overlay.onCancel = nil
+        overlay.onRequestAccessibility = nil
+        MemoryReclaimer.reclaimDeferred()
         isBusy = false
         foregroundFallbackActive = false
         activeCaptureStopOnMouseClick = false
