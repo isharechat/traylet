@@ -4,7 +4,7 @@
   <p><strong>轻量、本机优先的 macOS 原生菜单栏效率工具 — 截图编辑 · 划词/截图翻译 · OCR 识别 · 剪贴板历史</strong></p>
 
   <p>
-    <a href="https://github.com/isharechat/traylet/releases"><img src="https://img.shields.io/badge/version-0.1.0-blue" alt="Version" /></a>
+    <a href="https://github.com/isharechat/traylet/releases"><img src="https://img.shields.io/badge/version-0.1.5-blue" alt="Version" /></a>
     <img src="https://img.shields.io/badge/macOS-15%2B-black?logo=apple" alt="macOS 15+" />
     <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-orange" alt="Apple Silicon" />
     <img src="https://img.shields.io/badge/Swift-6-F05138?logo=swift&logoColor=white" alt="Swift 6" />
@@ -30,7 +30,7 @@ Traylet 是一个基于 Swift 6、SwiftUI 与 AppKit 构建的纯原生 macOS �
 - **开源可验证**：内置基于 GitHub Releases API 与 SHA-256 校验的原生自动更新，零第三方框架。
 
 > [!NOTE]
-> **当前版本状态（`0.1.0` / build `32`）：** 已发布首个 `0.1.0` 正式版本；在仓库未配置 Apple Developer ID 与公证凭据前，CI 产出的 Release 包采用 ad-hoc 签名并标注未公证提示（也可直接从源码在本机构建）。
+> **当前版本状态（`0.1.5` / build `37`）：** 在仓库未配置 Apple Developer ID 与公证凭据前，CI 产出的 Release 包采用 ad-hoc 签名并标注未公证提示（也可直接从源码在本机构建）。
 
 ## 核心特性
 
@@ -155,6 +155,9 @@ scripts/dev/swift-local.sh test --no-parallel --skip EditingColorWellTests
 
 # 3. 运行脚本与打包工具测试
 python3 -m unittest discover -s Tests/TrayletToolingTests
+
+# 4. 仓库静态检查
+python3 scripts/dev/repo-lint.py
 ```
 
 ### 本地签名候选与打包
@@ -168,7 +171,7 @@ scripts/install/deliver-local.sh        # 本地验证并安全交付至 /Applic
 
 ### 发布流程（CI）
 
-- **PR / 手动触发**：运行 Swift 与 Python 测试，生成并上传保留 14 天的构建产物。
+- **PR / 手动触发**：运行仓库静态检查（`repo-lint.py`）与 Python 工具测试，完成 Release 构建、打包与冒烟检查，生成并上传保留 14 天的构建产物（Swift 单元测试目前仅在本地运行，见 AGENTS.md）。
 - **tag 推送**：与 `VERSION` 一致的 `v*` tag 发布 GitHub 正式 Release（配置 Developer ID 与公证 Secrets 后自动完成签名公证；未配置时回退为 ad-hoc 签名的开源未公证包并标注提示）；`v*-preview` tag 发布未公证预发布（Prerelease）。
 - **合并到 `main`**：PR 合并后由 `release-on-merge.yml` 自动递增 beta 版本号、打 tag 并触发对应通道构建发布。
 
