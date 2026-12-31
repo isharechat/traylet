@@ -35,10 +35,13 @@ import Combine
     @Published private(set) var canRetryFavoritesLoading = false
     @Published private(set) var isHibernated = false
     static let defaultHibernationThresholdBytes = 4 * 1_024 * 1_024
+    /// Bodies loaded on demand stay resident until this many bytes; the oldest bodies drop first.
+    static let bodyCacheBudgetBytes = 8 * 1_024 * 1_024
     var onDidBackgroundMutation: (() -> Void)?
     private var hydrationTask: Task<Void, Never>?
     private var hydrationGeneration: UInt64 = 0
-    private var hibernatedTotalBytes = 0
+    private var bodyTasks: [String: Task<[ClipboardContent]?, Never>] = [:]
+    private var bodyGeneration: UInt64 = 0
     private let source: any ClipboardSource
     private let writer: any ClipboardWriting
     private let archive: (any ClipboardArchiving)?
@@ -113,7 +116,7 @@ import Combine
     func enable(poll: Bool = false) async {
         guard !enabled else { return }
         enabled = true; lifecycle &+= 1; runRevision &+= 1
-        isHibernated = false; hibernatedTotalBytes = 0; hydrationTask?.cancel(); hydrationTask = nil
+        isHibernated = false; hydrationTask?.cancel(); hydrationTask = nil
         favoritesLoaded = archive == nil
         canRetryFavoritesLoading = false
         let run = runRevision
@@ -125,7 +128,7 @@ import Combine
         baseline = source.generation // Start after the current content; never backfill.
         if let archive {
             do {
-                let loaded = try await archive.load()
+                let loaded = try await archive.loadHistoryIndex()
                 guard enabled, token == lifecycle else { return }
                 if persistenceToken == persistenceRevision {
                     // Favorite mutations during startup supersede copies in the full-history snapshot.
@@ -146,6 +149,9 @@ import Combine
             bodyReady = true
         }
         await loadFavorites(token: token)
+        if enabled, token == lifecycle, !isHibernated {
+            await preloadBodies(budget: Self.defaultHibernationThresholdBytes)
+        }
         reconcileVisibleSelection()
     }
     /// Favorites saved earlier return independently of the full history; they are merged by digest, never duplicated.
@@ -153,7 +159,7 @@ import Combine
         guard let archive else { return }
         let version = favoritesRevision
         do {
-            let saved = try await archive.loadFavorites()
+            let saved = try await archive.loadFavoritesIndex()
             guard enabled, token == lifecycle, version == favoritesRevision else { return }
             canRetryFavoritesLoading = false
             if message == "收藏文件无法读取；收藏保存已暂停。" { message = nil }
@@ -217,22 +223,24 @@ import Combine
         visibleEntriesCache = nil
     }
 
+    /// Drops body bytes while keeping metadata so the list, search and pruning still work without disk reads.
     func hibernateIfHeavy(thresholdBytes: Int = ClipboardController.defaultHibernationThresholdBytes) {
         guard enabled, !isHibernated, bodyReady, favoritesLoaded,
               !historyNeedsPersistence, !favoritesNeedPersistence,
               archive is ClipboardArchive else { return }
         let totalBytes = entries.reduce(0) { $0 + $1.byteCount }
         guard totalBytes > thresholdBytes else { return }
-        hibernatedTotalBytes = totalBytes
+        bodyGeneration &+= 1
+        entries = entries.map { var entry = $0; entry.items = []; return entry }
         isHibernated = true
-        entries = []
         displays.removeAll(keepingCapacity: false)
         visibleEntriesCache = nil
         MemoryReclaimer.reclaimDeferred()
     }
 
+    /// Restores only the newest bodies that fit the preload budget; the rest load on demand.
     func hydrateIfNeeded() async {
-        guard enabled, isHibernated, let archive else { return }
+        guard enabled, isHibernated, archive != nil else { return }
         if let existing = hydrationTask {
             await existing.value
             return
@@ -242,49 +250,91 @@ import Combine
         let gen = hydrationGeneration
         let task = Task { @MainActor [weak self] in
             guard let self, self.enabled, token == self.lifecycle, self.isHibernated else { return }
-            do {
-                let loaded = try await archive.load()
-                guard self.enabled, token == self.lifecycle, self.isHibernated else { return }
-                let savedFavorites = try await archive.loadFavorites()
-                guard self.enabled, token == self.lifecycle, self.isHibernated else { return }
-                self.entries = Self.mergeRestoredEntries(history: loaded, favorites: savedFavorites)
-                self.isHibernated = false
-                self.hibernatedTotalBytes = 0
-                self.needsBudgetPrune = true
-                self.prune()
-                self.reconcileVisibleSelection()
-                if self.historyNeedsPersistence { await self.persist() }
-            } catch {
-                guard self.enabled, token == self.lifecycle else { return }
-                self.isHibernated = false
-                self.hibernatedTotalBytes = 0
-                self.message = "本机历史无法读取，已隔离或暂停保存。可清空后重新开始。"
-            }
+            await self.preloadBodies(budget: Self.defaultHibernationThresholdBytes)
+            guard self.enabled, token == self.lifecycle, self.isHibernated else { return }
+            self.isHibernated = false
+            self.reconcileVisibleSelection()
         }
         hydrationTask = task
         await task.value
         if hydrationGeneration == gen { hydrationTask = nil }
     }
 
-    private static func mergeRestoredEntries(history: [ClipboardEntry], favorites savedFavorites: [ClipboardEntry]) -> [ClipboardEntry] {
-        var merged = history
-        var orderedIDs: [UUID] = []
-        for var favorite in savedFavorites {
-            favorite.favorite = true
-            if let index = merged.firstIndex(where: { $0.digest == favorite.digest }) {
-                merged[index].favorite = true
-                orderedIDs.append(merged[index].id)
-            } else {
-                merged.append(favorite)
-                orderedIDs.append(favorite.id)
-            }
+    private func preloadBodies(budget: Int) async {
+        let order = entries.sorted { $0.capturedAt > $1.capturedAt }
+        var loaded = entries.reduce(0) { $0 + ($1.items.isEmpty ? 0 : $1.byteCount) }
+        for entry in order where loaded < budget {
+            guard let current = entries.first(where: { $0.id == entry.id }), current.items.isEmpty else { continue }
+            guard loaded + current.byteCount <= budget else { continue }
+            guard await loadBody(for: entry.id) != nil else { continue }
+            loaded += current.byteCount
         }
-        let favorites = merged.filter(\.favorite)
-        let byID = Dictionary(uniqueKeysWithValues: favorites.map { ($0.id, $0) })
-        let orderedSet = Set(orderedIDs)
-        return orderedIDs.compactMap { byID[$0] }
-            + favorites.filter { !orderedSet.contains($0.id) }
-            + merged.filter { !$0.favorite }.sorted { $0.capturedAt > $1.capturedAt }
+    }
+
+    /// True when the entry exists but its body still lives on disk.
+    func needsBodyLoad(_ id: UUID) -> Bool {
+        guard let entry = entries.first(where: { $0.id == id }) else { return false }
+        return entry.items.isEmpty
+    }
+
+    /// Loads one entry body from disk on demand, coalescing concurrent requests and bounding resident bodies.
+    @discardableResult
+    func loadBody(for id: UUID) async -> [ClipboardContent]? {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return nil }
+        if !entries[index].items.isEmpty { return entries[index].items }
+        guard let archive else { return nil }
+        let entry = entries[index]
+        let gen = bodyGeneration
+        let task: Task<[ClipboardContent]?, Never>
+        if let existing = bodyTasks[entry.digest] {
+            task = existing
+        } else {
+            task = Task {
+                guard let items = try? await archive.loadBody(digest: entry.digest),
+                      ClipboardPolicy.digest(items) == entry.digest else { return nil }
+                return items
+            }
+            bodyTasks[entry.digest] = task
+        }
+        let items = await task.value
+        bodyTasks[entry.digest] = nil
+        guard let items, gen == bodyGeneration,
+              let current = entries.firstIndex(where: { $0.id == id }), entries[current].digest == entry.digest else { return items }
+        if entries[current].items.isEmpty {
+            entries[current].items = items
+            displays.removeValue(forKey: id)
+            evictBodiesIfNeeded(keeping: id)
+        }
+        return entries[current].items
+    }
+
+    /// Entry with its body attached, for image actions that decode the original bytes.
+    func entryWithBody(_ id: UUID) async -> ClipboardEntry? {
+        _ = await loadBody(for: id)
+        return entries.first(where: { $0.id == id })
+    }
+
+    private func evictBodiesIfNeeded(keeping keep: UUID?) {
+        var total = entries.reduce(0) { $0 + ($1.items.isEmpty ? 0 : $1.byteCount) }
+        guard total > Self.bodyCacheBudgetBytes else { return }
+        for entry in entries.filter({ !$0.items.isEmpty && $0.id != keep }).sorted(by: { $0.capturedAt < $1.capturedAt }) {
+            guard total > Self.bodyCacheBudgetBytes else { break }
+            guard let index = entries.firstIndex(where: { $0.id == entry.id }) else { continue }
+            entries[index].items = []
+            displays.removeValue(forKey: entry.id)
+            total -= entry.byteCount
+        }
+    }
+
+    @discardableResult
+    func copyLoadingBody(_ id: UUID, format: ClipboardCopyFormat = .original) async -> Bool {
+        if needsBodyLoad(id) { _ = await loadBody(for: id) }
+        return copy(id, format: format)
+    }
+
+    /// Synchronous copy when the body is resident; nil means the saved body must load from disk first.
+    func copyIfLoaded(_ id: UUID, format: ClipboardCopyFormat = .original) -> Bool? {
+        needsBodyLoad(id) ? nil : copy(id, format: format)
     }
 
     func refresh() async {
@@ -341,7 +391,7 @@ import Combine
         }
         if message == "已忽略一次复制。" { message = nil }
         if let index = entries.firstIndex(where: { $0.digest == digest }) {
-            var entry = entries.remove(at: index); entry.capturedAt = clock(); entry.application = snapshot.application
+            var entry = entries.remove(at: index); entry.capturedAt = clock(); entry.application = snapshot.application; entry.items = items
             entries.insert(entry, at: entry.favorite ? index : entries.prefix(while: \.favorite).count)
             if entry.favorite {
                 await persistFavorites()
@@ -410,7 +460,12 @@ import Combine
         }
         historyNeedsPersistence = true; needsBudgetPrune = true
         reconcileVisibleSelection()
-        await persistFavorites(); await persist()
+        // Write the index that gains the body reference first so body garbage collection never deletes it.
+        if entry.favorite {
+            await persistFavorites(); await persist()
+        } else {
+            await persist(); await persistFavorites()
+        }
     }
     var hasFavorites: Bool { entries.first?.favorite == true }
     func requestDeletion(_ id: UUID) { pendingDeletionID = entries.contains(where: { $0.id == id }) ? id : nil }
@@ -494,6 +549,7 @@ import Combine
     func stop() {
         timer?.cancel(); timer = nil; enabled = false; ignoringNextCopy = false; canRetryFavoritesLoading = false; lifecycle &+= 1; runRevision &+= 1
         hydrationTask?.cancel(); hydrationTask = nil
+        bodyGeneration &+= 1; bodyTasks.removeAll()
     }
     func shutdown() async {
         let wasHibernated = isHibernated
@@ -507,7 +563,7 @@ import Combine
             if historyNeedsPersistence { await persist() }
         }
         guard token == lifecycle else { return }
-        isHibernated = false; hibernatedTotalBytes = 0
+        isHibernated = false
         entries = []; displays.removeAll(keepingCapacity: false); visibleEntriesCache = nil
         selectedID = nil; pendingDeletionID = nil; bodyReady = false
         favoritesLoaded = archive == nil

@@ -264,12 +264,12 @@ import UniformTypeIdentifiers
 
         controller.hibernateIfHeavy(thresholdBytes: 1_024 * 1_024)
         #expect(controller.isHibernated)
-        #expect(controller.entries.isEmpty)
+        #expect(controller.entries.count == 2 && controller.entries.allSatisfy { $0.items.isEmpty })
 
         // Idle refresh stays hibernated when nothing changed on the pasteboard.
         await controller.refresh()
         #expect(controller.isHibernated)
-        #expect(controller.entries.isEmpty)
+        #expect(controller.entries.count == 2 && controller.entries.allSatisfy { $0.items.isEmpty })
 
         // A new copy automatically hydrates, inserts, and preserves favorites at the front.
         source.value = .init(generation: 3, items: [.text("new-wake-entry")], application: "test.app")

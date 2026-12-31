@@ -63,7 +63,7 @@ private actor ClipboardImageDecodeWorker {
     private var sourceID: UUID?
     private var sourceDigest: String?
     init(prepare: @escaping @Sendable (Data) async throws -> ClipboardPreparedImage = ClipboardImageDecoder.prepare) { self.prepare = prepare }
-    static func imageIndices(in entry: ClipboardEntry) -> [Int] { entry.items.indices.filter { entry.items[$0].imageData != nil } }
+    static func imageIndices(in entry: ClipboardEntry) -> [Int] { entry.imageItemIndices }
     @discardableResult func begin(entry: ClipboardEntry, itemIndex: Int, isCurrent: @escaping () -> Bool, open: @escaping (ClipboardPreparedImage) -> Bool) -> Task<Void, Never>? {
         guard !isPreparing else { return nil }
         guard entry.items.indices.contains(itemIndex), let data = entry.items[itemIndex].imageData else {

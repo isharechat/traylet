@@ -58,6 +58,7 @@ enum ClipboardImageZoom: Equatable, Sendable {
 /// Thumbnail grid card used when the Clipboard window is filtered to the Images category.
 @MainActor struct ClipboardImageGridCard<MenuContent: View>: View {
     let entry: ClipboardEntry
+    let controller: ClipboardController
     let selected: Bool
     let relativeTime: String
     let onSelect: () -> Void
@@ -145,7 +146,9 @@ enum ClipboardImageZoom: Equatable, Sendable {
         .accessibilityLabel(L("图片") + ", " + entry.application)
         .task(id: entry.id) {
             thumbnail = nil
-            guard let data = entry.imageData else { return }
+            var data = entry.imageData
+            if data == nil { data = await controller.loadBody(for: entry.id)?.lazy.compactMap(\.imageData).first }
+            guard let data else { return }
             thumbnail = await ClipboardThumbnails.image(data, key: entry.digest, maxPixels: 400)
         }
     }

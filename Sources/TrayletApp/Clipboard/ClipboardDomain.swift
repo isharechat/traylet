@@ -36,6 +36,8 @@ enum ClipboardPolicy {
     static let itemBytes = 4 * 1_024 * 1_024
     static let totalBytes = 32 * 1_024 * 1_024
     static let imagePixels = 16_000_000
+    /// shortcut: index text is capped at 2048 characters for search/preview of unloaded entries; raise it or search loaded bodies when long-note search matters.
+    static let indexTextLimit = 2_048
     static func valid(_ items: [ClipboardContent]) -> Bool {
         !items.isEmpty && items.count <= 16 && items.allSatisfy(\.valid) && items.reduce(0, { $0 + $1.byteCount }) <= itemBytes
     }
@@ -71,16 +73,68 @@ enum ClipboardPolicy {
     }
 }
 
-struct ClipboardEntry: Identifiable, Codable, Equatable, Sendable {
+/// Resident metadata for one entry. Bodies live in `bodies/<digest>` and are only decoded on demand.
+struct ClipboardEntryMeta: Codable, Equatable, Sendable {
     let id: UUID
     let digest: String
-    let items: [ClipboardContent]
     var capturedAt: Date
     var favorite: Bool
     var application: String
-    var plainText: String? { items.compactMap(\.plainText).joined(separator: "\n").nilIfEmpty }
-    var byteCount: Int { items.reduce(0) { $0 + $1.byteCount } }
+    let byteCount: Int
+    /// Plain text capped at `ClipboardPolicy.indexTextLimit` for search and preview while the body is on disk.
+    let text: String?
+    let imagePixelWidth: Int?
+    let imagePixelHeight: Int?
+    let imageItemIndices: [Int]
+    var imagePixelSize: CGSize? {
+        guard let imagePixelWidth, let imagePixelHeight else { return nil }
+        return CGSize(width: imagePixelWidth, height: imagePixelHeight)
+    }
+}
+
+struct ClipboardEntry: Identifiable, Equatable, Sendable {
+    var meta: ClipboardEntryMeta
+    /// Empty while the body stays on disk; `ClipboardController.loadBody(for:)` fills it on demand.
+    var items: [ClipboardContent]
+    var id: UUID { meta.id }
+    var digest: String { meta.digest }
+    var capturedAt: Date { get { meta.capturedAt } set { meta.capturedAt = newValue } }
+    var favorite: Bool { get { meta.favorite } set { meta.favorite = newValue } }
+    var application: String { get { meta.application } set { meta.application = newValue } }
+    var byteCount: Int { meta.byteCount }
+    var imageItemIndices: [Int] { meta.imageItemIndices }
+    var imagePixelSize: CGSize? { meta.imagePixelSize }
+    var plainText: String? {
+        if !items.isEmpty { return items.compactMap(\.plainText).joined(separator: "\n").nilIfEmpty }
+        return meta.text
+    }
     var imageData: Data? { items.lazy.compactMap(\.imageData).first }
+
+    init(id: UUID, digest: String, items: [ClipboardContent], capturedAt: Date, favorite: Bool, application: String) {
+        self.items = items
+        self.meta = Self.makeMeta(id: id, digest: digest, items: items, capturedAt: capturedAt, favorite: favorite, application: application)
+    }
+    init(meta: ClipboardEntryMeta, items: [ClipboardContent] = []) {
+        self.meta = meta
+        self.items = items
+    }
+    /// Caches what the list, search and pruning need so an evicted body never has to be decoded for them.
+    static func makeMeta(id: UUID, digest: String, items: [ClipboardContent], capturedAt: Date, favorite: Bool, application: String) -> ClipboardEntryMeta {
+        let joined = items.compactMap(\.plainText).joined(separator: "\n")
+        let text: String? = joined.isEmpty ? nil : (joined.count > ClipboardPolicy.indexTextLimit ? String(joined.prefix(ClipboardPolicy.indexTextLimit)) : joined)
+        let pixelSize = items.lazy.compactMap(\.imageData).first.flatMap { Self.imagePixelSize(for: $0) }
+        return ClipboardEntryMeta(
+            id: id, digest: digest, capturedAt: capturedAt, favorite: favorite, application: application,
+            byteCount: items.reduce(0) { $0 + $1.byteCount },
+            text: text,
+            imagePixelWidth: pixelSize.map { Int($0.width) }, imagePixelHeight: pixelSize.map { Int($0.height) },
+            imageItemIndices: items.indices.filter { items[$0].imageData != nil }
+        )
+    }
+    static func == (lhs: ClipboardEntry, rhs: ClipboardEntry) -> Bool {
+        lhs.id == rhs.id && lhs.digest == rhs.digest && lhs.capturedAt == rhs.capturedAt
+            && lhs.favorite == rhs.favorite && lhs.application == rhs.application && lhs.items == rhs.items
+    }
 
     nonisolated static func imagePixelSize(for data: Data) -> CGSize? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -151,8 +205,8 @@ struct ClipboardDisplay {
         let text = entry.plainText ?? ""
         self.text = text
         line = text.isEmpty ? nil : String(text.prefix(200)).replacingOccurrences(of: "\n", with: " ")
-        if let data = entry.imageData {
-            kind = .image; linkURL = nil; imagePixelSize = ClipboardEntry.imagePixelSize(for: data); singleLine = false; return
+        if !entry.imageItemIndices.isEmpty {
+            kind = .image; linkURL = nil; imagePixelSize = entry.imagePixelSize; singleLine = false; return
         }
         imagePixelSize = nil
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

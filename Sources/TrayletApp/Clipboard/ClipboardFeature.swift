@@ -129,7 +129,19 @@ import UniformTypeIdentifiers
     }
     /// Double-click / Return on a row: copy it, and close the window only when the copy really succeeded.
     func copyAndClose(_ id: UUID) {
-        if controller.copy(id) { dismiss() }
+        if let copied = controller.copyIfLoaded(id) {
+            if copied { dismiss() }
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self, await self.controller.copyLoadingBody(id) else { return }
+            self.dismiss()
+        }
+    }
+    /// Copies an entry, loading its body from disk first when it was evicted to save memory.
+    func copyEntry(_ id: UUID, format: ClipboardCopyFormat = .original) {
+        if controller.copyIfLoaded(id, format: format) != nil { return }
+        Task { @MainActor [weak self] in _ = await self?.controller.copyLoadingBody(id, format: format) }
     }
     func copySelectedAndClose() {
         guard let entry = controller.selectedEntry else { return }
@@ -180,13 +192,23 @@ import UniformTypeIdentifiers
               ClipboardImageEditing.imageIndices(in: entry).contains(itemIndex) else { return nil }
         controller.selectedID = id
         guard canOpen?() == true else { imageEditing.reportUnavailable(); return nil }
-        return imageEditing.begin(entry: entry, itemIndex: itemIndex, isCurrent: { [weak self] in
+        let isCurrent: () -> Bool = { [weak self] in
             guard let self, !self.shuttingDown, let current = self.controller.selectedEntry else { return false }
             return current.id == id && current.digest == entry.digest
-        }, open: { [weak self] result in
+        }
+        let openResult: (ClipboardPreparedImage) -> Bool = { [weak self] result in
             guard let self, !self.shuttingDown, open?(result) == true else { return false }
             self.dismiss(); return true
-        })
+        }
+        guard entry.items.isEmpty else {
+            return imageEditing.begin(entry: entry, itemIndex: itemIndex, isCurrent: isCurrent, open: openResult)
+        }
+        // Body still on disk: load it before decoding the chosen image item.
+        return Task { @MainActor [weak self] in
+            guard let self, let loaded = await self.controller.entryWithBody(id),
+                  ClipboardImageEditing.imageIndices(in: loaded).contains(itemIndex) else { return }
+            await self.imageEditing.begin(entry: loaded, itemIndex: itemIndex, isCurrent: isCurrent, open: openResult)?.value
+        }
     }
     @discardableResult func translateText(_ id: UUID) -> Bool {
         guard !shuttingDown,
@@ -194,7 +216,18 @@ import UniformTypeIdentifiers
         let text = controller.display(entry).text
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         controller.selectedID = id
-        guard canTranslateText?() == true, onTranslateText?(text) == true else { return false }
+        guard canTranslateText?() == true else { return false }
+        if entry.items.isEmpty {
+            // Load the saved body first so long text is not truncated to the index preview.
+            Task { @MainActor [weak self] in
+                guard let self, let full = await self.controller.entryWithBody(id)?.plainText,
+                      !full.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      self.canTranslateText?() == true, self.onTranslateText?(full) == true else { return }
+                self.dismiss()
+            }
+            return true
+        }
+        guard onTranslateText?(text) == true else { return false }
         dismiss()
         return true
     }
@@ -683,7 +716,7 @@ extension ClipboardKindFilter {
         .onExitCommand { feature.dismissTopmost() }
         .background {
             HiddenShortcut("c", modifiers: [.command, .shift]) {
-                if let entry = controller.selectedEntry { controller.copy(entry.id) }
+                if let entry = controller.selectedEntry { feature.copyEntry(entry.id) }
             }
         }
         .onChange(of: localization.languageCode) { _, _ in feature.refreshTitle() }
@@ -735,7 +768,7 @@ extension ClipboardKindFilter {
                                 let display = controller.display(entry)
                                 entryHeadMenuActions(entry, display: display)
                                 if !display.text.isEmpty {
-                                    Button(L("复制纯文本")) { controller.copy(entry.id, format: .plainText) }
+                                    Button(L("复制纯文本")) { feature.copyEntry(entry.id, format: .plainText) }
                                 }
                                 entryTailMenuActions(entry)
                             }
@@ -861,12 +894,13 @@ extension ClipboardKindFilter {
     private func imageGridCard(_ entry: ClipboardEntry) -> some View {
         ClipboardImageGridCard(
             entry: entry,
+            controller: controller,
             selected: controller.selectedID == entry.id,
             relativeTime: ClipboardThumbnails.relativeTime(from: entry.capturedAt),
             onSelect: { controller.selectedID = entry.id },
             onCopyAndClose: { feature.copyAndClose(entry.id) },
             onToggleFavorite: { feature.runMutation { await controller.toggleFavorite(entry.id) } },
-            onCopy: { controller.copy(entry.id) }
+            onCopy: { feature.copyEntry(entry.id) }
         ) {
             entryContextMenu(entry)
         }
@@ -898,8 +932,8 @@ extension ClipboardKindFilter {
     @ViewBuilder private func entryContextMenu(_ entry: ClipboardEntry) -> some View {
         let display = controller.display(entry)
         entryHeadMenuActions(entry, display: display)
-        Button(L("复制")) { controller.copy(entry.id) }
-        Button(L("复制纯文本")) { controller.copy(entry.id, format: .plainText) }.disabled(display.text.isEmpty)
+        Button(L("复制")) { feature.copyEntry(entry.id) }
+        Button(L("复制纯文本")) { feature.copyEntry(entry.id, format: .plainText) }.disabled(display.text.isEmpty)
         Button(L(entry.favorite ? "取消收藏" : "收藏")) { feature.runMutation { await controller.toggleFavorite(entry.id) } }
         entryTailMenuActions(entry)
         Button(L("删除"), role: .destructive) { requestDeletion(entry.id) }
@@ -938,7 +972,7 @@ extension ClipboardKindFilter {
             entry: entry,
             display: display,
             line: line,
-            onCopy: { controller.copy(entry.id) },
+            onCopy: { feature.copyEntry(entry.id) },
             onToggleFavorite: { feature.runMutation { await controller.toggleFavorite(entry.id) } }
         )
         .tag(entry.id)
@@ -1016,6 +1050,10 @@ extension ClipboardKindFilter {
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.controlActiveState, feature.isWindowFocused ? .key : .inactive)
         .onExitCommand { feature.dismissTopmost() }
+        .task(id: controller.selectedID) {
+            guard let id = controller.selectedID else { return }
+            _ = await controller.loadBody(for: id)
+        }
     }
 
     private func metadataHeader(entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
@@ -1069,7 +1107,7 @@ extension ClipboardKindFilter {
     @ViewBuilder private func content(entry: ClipboardEntry, display: ClipboardDisplay) -> some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 12) {
-                if entry.imageData != nil { ClipboardPreviewImage(entry: entry) }
+                if !entry.imageItemIndices.isEmpty { ClipboardPreviewImage(entry: entry, controller: controller) }
                 if !display.text.isEmpty { ClipboardPreviewText(entryID: entry.id, text: display.text, singleLine: display.singleLine) }
             }
             .padding(16)
@@ -1123,7 +1161,7 @@ extension ClipboardKindFilter {
             }
             Spacer(minLength: 8)
             ClipboardDetailCopyButton {
-                controller.copy(entry.id)
+                feature.copyEntry(entry.id)
             }
         }
         .padding(.horizontal, 14)
@@ -1421,6 +1459,7 @@ private struct ClipboardRowLeading: View {
 /// The preview decodes a screen-sized thumbnail off the main thread instead of the full image on every render.
 private struct ClipboardPreviewImage: View {
     let entry: ClipboardEntry
+    let controller: ClipboardController
     @State private var image: NSImage?
     var body: some View {
         Group {
@@ -1442,7 +1481,9 @@ private struct ClipboardPreviewImage: View {
         .overlay(RoundedRectangle(cornerRadius: Design.Radius.control).strokeBorder(Color(nsColor: .separatorColor).opacity(0.45), lineWidth: 0.5))
         .task(id: entry.id) {
             image = nil
-            guard let data = entry.imageData else { return }
+            var data = entry.imageData
+            if data == nil { data = await controller.loadBody(for: entry.id)?.lazy.compactMap(\.imageData).first }
+            guard let data else { return }
             image = await ClipboardThumbnails.image(data, key: entry.digest, maxPixels: 1200)
         }
     }
